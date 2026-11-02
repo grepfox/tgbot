@@ -4,13 +4,21 @@ services:
     container_name: tgbot
     restart: unless-stopped
     network_mode: host
+    pid: host
+    uts: host
     environment:
       - TG_TOKEN=${TG_TOKEN:-}
       - OWNER_USERNAME=${OWNER_USERNAME:-grepfox}
       - LASTFM_API_KEY=${LASTFM_API_KEY:-}
       - LASTFM_USERNAME=${LASTFM_USERNAME:-}
+      # Host home so /neofetch can load ~/.config/fastfetch from the host.
+      - HOST_HOME=${HOME}
     volumes:
       - ./:/app
       - /app/target
       - /var/run/docker.sock:/var/run/docker.sock
       - ${HOME}/.config/rclone/rclone.conf:/root/.config/rclone/rclone.conf
+      - /:/host:ro
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /dev:/host/dev:ro

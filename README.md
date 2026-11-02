@@ -31,6 +31,8 @@ A Telegram bot for mirroring files to Google Drive, auto-downloading media from 
 docker compose up -d --build
 ```
 
+`/neofetch` runs the host's own `fastfetch` and loads the host config from `~/.config/fastfetch/`. Set `HOST_HOME` if the host home differs from the `HOME` used to start Compose.
+
 ### Using Cargo Directly
 
 ```bash

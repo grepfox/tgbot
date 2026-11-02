@@ -16,7 +16,7 @@ Commands:
 /tdl del <n> - Delete item number n
 /tdl clear - Clear your entire list
 /nowplaying - Show what's playing on YT Music (@grepfox only)
-/neofetch - Shows server specification in which bot is hosted on
+/neofetch - Shows the host system specs via fastfetch
 
 Auto-download: Just send a YouTube, X/Twitter or Instagram link and I'll fetch the posts!";
 

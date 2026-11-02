@@ -1,6 +1,8 @@
 use crate::utils::escape_html;
 use regex::Regex;
 use std::collections::HashMap;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 use crate::utils::InTopic;
 use teloxide::prelude::*;
 use teloxide::types::{Message, ParseMode};
@@ -99,20 +101,93 @@ pub fn clean_neofetch_ansi(raw_bytes: &[u8]) -> String {
     lines.join("\n")
 }
 
-pub async fn neofetch_cmd(bot: &Bot, msg: &Message) -> ResponseResult<()> {
-    let mut proc = Command::new("neofetch")
-        .output()
-        .await;
+async fn run_command(mut cmd: Command) -> Result<Vec<u8>, String> {
+    let output = cmd.output().await.map_err(|e| e.to_string())?;
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = stderr.trim();
+        Err(if stderr.is_empty() {
+            format!("exited with {}", output.status)
+        } else {
+            stderr.to_string()
+        })
+    }
+}
 
-    if proc.is_err() {
-        proc = Command::new("fastfetch").output().await;
+/// Run the host's own fastfetch from inside the container by chrooting into
+/// the host root (mounted at `/host`). This reports the real host instead of
+/// the Docker container and picks up `~/.config/fastfetch` from `HOST_HOME`.
+async fn run_host_fastfetch() -> Result<Vec<u8>, String> {
+    let host_home = std::env::var("HOST_HOME")
+        .ok()
+        .filter(|home| !home.is_empty())
+        .ok_or_else(|| "HOST_HOME is not set".to_string())?;
+    let host_root = std::env::var("HOST_ROOT").unwrap_or_else(|_| "/host".to_string());
+
+    let root = Path::new(&host_root);
+    if !root.is_dir() {
+        return Err(format!("{host_root} is not mounted"));
     }
 
-    match proc {
+    let host_home = host_home.trim_end_matches('/');
+    let home_in_root = root.join(host_home.trim_start_matches('/'));
+    let meta = std::fs::metadata(&home_in_root)
+        .map_err(|e| format!("cannot read {host_home}: {e}"))?;
+
+    if !root.join("usr/bin/fastfetch").exists()
+        && !root.join("usr/local/bin/fastfetch").exists()
+        && !root.join("bin/fastfetch").exists()
+    {
+        return Err("fastfetch is not installed on the host".to_string());
+    }
+
+    let mut cmd = Command::new("chroot");
+    cmd.arg(format!("--userspec={}:{}", meta.uid(), meta.gid()));
+    cmd.arg(&host_root);
+    if root.join("usr/bin/fastfetch").exists() {
+        cmd.arg("/usr/bin/fastfetch");
+    } else if root.join("usr/local/bin/fastfetch").exists() {
+        cmd.arg("/usr/local/bin/fastfetch");
+    } else {
+        cmd.arg("/bin/fastfetch");
+    }
+
+    let config = home_in_root.join(".config/fastfetch/config.jsonc");
+    if config.exists() {
+        cmd.arg("--config");
+        cmd.arg(format!("{host_home}/.config/fastfetch/config.jsonc"));
+    }
+
+    cmd.env("HOME", host_home)
+        .env("XDG_CONFIG_HOME", format!("{host_home}/.config"));
+
+    run_command(cmd).await
+}
+
+async fn system_info() -> Result<Vec<u8>, String> {
+    let mut errors = Vec::new();
+
+    match run_host_fastfetch().await {
+        Ok(output) => return Ok(output),
+        Err(e) => errors.push(format!("host fastfetch: {e}")),
+    }
+
+    match run_command(Command::new("fastfetch")).await {
+        Ok(output) => return Ok(output),
+        Err(e) => errors.push(format!("fastfetch: {e}")),
+    }
+
+    Err(errors.join("; "))
+}
+
+pub async fn neofetch_cmd(bot: &Bot, msg: &Message) -> ResponseResult<()> {
+    match system_info().await {
         Ok(output) => {
-            let clean = clean_neofetch_ansi(&output.stdout);
+            let clean = clean_neofetch_ansi(&output);
             if clean.trim().is_empty() {
-                bot.send_message(msg.chat.id, "Error: neofetch returned empty output.").in_topic(msg)
+                bot.send_message(msg.chat.id, "Error: fastfetch returned empty output.").in_topic(msg)
                     .await?;
                 return Ok(());
             }
@@ -123,7 +198,7 @@ pub async fn neofetch_cmd(bot: &Bot, msg: &Message) -> ResponseResult<()> {
                 .await?;
         }
         Err(e) => {
-            bot.send_message(msg.chat.id, format!("Error running neofetch: {e}")).in_topic(msg)
+            bot.send_message(msg.chat.id, format!("Error running fastfetch: {e}")).in_topic(msg)
                 .await?;
         }
     }
