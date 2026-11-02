@@ -13,3 +13,4 @@ services:
       - ./:/app
       - /app/target
       - /var/run/docker.sock:/var/run/docker.sock
+      - ${HOME}/.config/rclone/rclone.conf:/root/.config/rclone/rclone.conf

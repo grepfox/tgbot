@@ -17,6 +17,12 @@ A Telegram bot for mirroring files to Google Drive, auto-downloading media from 
 
 2. Place YouTube/Instagram cookies in `cookies.txt` in the root directory to bypass sign-in walls or rate limits.
 
+3. Configure an `rclone` remote named `drive` (uploads go to `drive:tgbot/`):
+   ```bash
+   rclone config
+   ```
+   Docker Compose mounts the host config from `~/.config/rclone/rclone.conf` into the container.
+
 ## Running the Bot
 
 ### Using Docker Compose
