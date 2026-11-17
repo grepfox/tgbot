@@ -407,7 +407,7 @@ async fn run_and_parse_rclone(
                         0
                     };
                     let filled = (pct / 10).min(10) as usize;
-                    let bar = format!("{}{}", "⬢".repeat(filled), "○".repeat(10 - filled));
+                    let bar = format!("{}{}", "●".repeat(filled), "○".repeat(10 - filled));
 
                     let mut lines = vec![
                         format!("<b>{}:</b> <code>{}</code>", escape_html(&task.file_label), escape_html(&task.filename)),
@@ -510,7 +510,7 @@ async fn run_aria2c_download(
                 let eta_s = caps.get(5).map(|m| m.as_str()).unwrap_or("N/A");
 
                 let filled = (pct / 10).min(10) as usize;
-                let bar = format!("{}{}", "⯂".repeat(filled), "○".repeat(10 - filled));
+                let bar = format!("{}{}", "●".repeat(filled), "○".repeat(10 - filled));
 
                 let lines = vec![
                     format!("<b>{}:</b> <code>{}</code>", escape_html(&task.file_label), escape_html(filename)),
