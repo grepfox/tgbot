@@ -62,7 +62,7 @@ pub async fn resolve_download_filename(client: &reqwest::Client, url_str: &str) 
         None
     };
 
-    if let Ok(resp) = client.head(url_str).send().await {
+    if let Ok(resp) = client.head(url_str).timeout(std::time::Duration::from_secs(10)).send().await {
         if let Some(cd) = resp.headers().get("content-disposition").and_then(|v| v.to_str().ok()) {
             if let Some(name) = parse_cd(cd) {
                 return name;
@@ -468,9 +468,13 @@ async fn run_aria2c_download(
             "--summary-interval=1",
             "--max-connection-per-server=8",
             "--split=8",
+            "--connect-timeout=15",
+            "--timeout=30",
+            "--max-tries=3",
+            "--retry-wait=2",
         ])
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
         .spawn()
         .map_err(|e| e.to_string())?;
 
