@@ -854,6 +854,12 @@ pub async fn process_mirror(bot: &Bot, state: &AppState, task_id: &str) -> Resul
         }
     }
 
+    // OTA gateway links only redirect to the file when asked with the OTA client's header.
+    let url = if super::oos::is_ota_gateway_url(&url) {
+        super::oos::resolve_ota_url(&url).await.map_err(|e| format!("OTA link: {e}"))?
+    } else {
+        url
+    };
     let resolved_name = resolve_download_filename(&state.http_client, &url).await;
     let dl_dir = PathBuf::from("downloads").join(&task.task_id);
     tokio::fs::create_dir_all(&dl_dir).await.map_err(|e| e.to_string())?;

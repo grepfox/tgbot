@@ -35,6 +35,7 @@ async fn main() {
         BotCommand::new("paste", "Paste text to a pastebin"),
         BotCommand::new("source_tracker", "Track LineageOS/YAAP commits"),
         BotCommand::new("mirror", "Mirror link/file to Google Drive"),
+        BotCommand::new("oos", "Get or resolve OnePlus OTA links"),
         BotCommand::new("tdl", "Manage your to-do list"),
         BotCommand::new("nowplaying", "Show currently playing on YouTube Music"),
         BotCommand::new(

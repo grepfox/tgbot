@@ -2,6 +2,7 @@ pub mod help;
 pub mod mirror;
 pub mod neofetch;
 pub mod nowplaying;
+pub mod oos;
 pub mod paste;
 pub mod social;
 pub mod status;
@@ -46,6 +47,9 @@ pub async fn handle_message(bot: Bot, msg: Message, state: AppState) -> Response
             "mirror" => {
                 mirror::mirror_cmd(&bot, &msg, &args, &state).await?;
             }
+            "oos" => {
+                oos::oos_cmd(&bot, &msg, &args, &state).await?;
+            }
             "tdl" => {
                 tdl::tdl_cmd(&bot, &msg, &args).await?;
             }
@@ -75,6 +79,8 @@ pub async fn handle_callback_query(
     let data = q.data.as_deref().unwrap_or_default();
     if data.starts_with("track_") {
         tracker::source_tracker_callback(&bot, &q, &state).await?;
+    } else if data.starts_with("oos:") {
+        oos::oos_callback(&bot, &q, &state).await?;
     } else if data.starts_with("cancel_") {
         mirror::cancel_callback(&bot, &q, &state).await?;
     }

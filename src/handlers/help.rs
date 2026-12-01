@@ -11,6 +11,9 @@ Commands:
 /paste <text> or reply to text - Paste text to a pastebin
 /source_tracker - Track commits in past week for LineageOS and YAAP
 /mirror <url> [-z] - Mirror a file to Google Drive (add -z to zip first)
+/oos - Pick brand, device, region and Android version to get the latest OTA link
+/oos <device> [region] [android] - Same, typed (e.g. /oos 13 EU 16)
+/oos <link> - Resolve an OTA downloadCheck link
 /tdl <item> - Add to your to-do list
 /tdl - Show your to-do list
 /tdl del <n> - Delete item number n
