@@ -86,6 +86,30 @@ pub async fn resolve_ota_url(url: &str) -> Result<String, String> {
     Err(format!("server did not redirect: HTTP {status}{detail}; the link may have expired"))
 }
 
+/// When a resolved link stops working, from its signed `x-oss-expires` (Unix seconds).
+fn link_expiry(url: &str) -> Option<i64> {
+    let parsed = url::Url::parse(url).ok()?;
+    let value = parsed.query_pairs().find(|(k, _)| k == "x-oss-expires")?.1;
+    value.parse().ok()
+}
+
+/// "valid until 18:46 UTC (29 min left)", "expired", or "no expiry" for unsigned links.
+fn validity_text(url: &str) -> String {
+    let Some(expires) = link_expiry(url) else {
+        return "no expiry".to_string();
+    };
+    let left = expires - chrono::Utc::now().timestamp();
+    if left <= 0 {
+        return "expired, resolve it again".to_string();
+    }
+    let at = chrono::DateTime::from_timestamp(expires, 0)
+        .map(|t| t.format("%H:%M UTC").to_string())
+        .unwrap_or_default();
+    let mins = (left + 59) / 60;
+    let left = if mins >= 60 { format!("{}h {}m", mins / 60, mins % 60) } else { format!("{mins} min") };
+    format!("valid until {at} ({left} left)")
+}
+
 // ── Device list ──────────────────────────────────────────────────────────────
 
 async fn get_devices(client: &reqwest::Client) -> Result<Arc<Vec<Value>>, String> {
@@ -302,7 +326,11 @@ async fn format_lookup(l: &Lookup) -> String {
 
     let link = match str_field(comp, "url").or_else(|| str_field(comp, "manualUrl")) {
         Some(u) => match resolve_ota_url(&u).await {
-            Ok(r) => format!("<a href=\"{}\">Download ({size})</a>", escape_html(&r)),
+            Ok(r) => format!(
+                "<a href=\"{}\">Download ({size})</a> · {}",
+                escape_html(&r),
+                validity_text(&r)
+            ),
             Err(e) => format!(
                 "<a href=\"{}\">Download (unresolved)</a> — {}",
                 escape_html(&u),
@@ -562,7 +590,11 @@ pub async fn oos_cmd(bot: &Bot, msg: &Message, args: &[String], state: &AppState
             return Ok(());
         }
         let text = match resolve_ota_url(link).await {
-            Ok(u) => format!("<b>Resolved OTA link</b>\n<code>{}</code>", escape_html(&u)),
+            Ok(u) => format!(
+                "<b>Resolved OTA link</b>\n<code>{}</code>\n\nLink is {}",
+                escape_html(&u),
+                validity_text(&u)
+            ),
             Err(e) => format!("Failed to resolve: {}", escape_html(&e)),
         };
         bot.send_message(msg.chat.id, text)
