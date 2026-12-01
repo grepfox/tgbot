@@ -53,10 +53,27 @@ async fn main() {
         .branch(Update::filter_message().endpoint(handlers::handle_message))
         .branch(Update::filter_callback_query().endpoint(handlers::handle_callback_query));
 
-    Dispatcher::builder(bot, handler)
+    let mut dispatcher = Dispatcher::builder(bot, handler)
         .dependencies(dptree::deps![state])
         .enable_ctrlc_handler()
-        .build()
-        .dispatch()
-        .await;
+        .build();
+
+    // Telegram only forgets updates once the bot confirms them, which teloxide does
+    // during a graceful shutdown. Its built-in handler covers ^C (SIGINT) only, but
+    // `docker stop`/`restart` send SIGTERM: without this, the last updates are never
+    // confirmed and get handled a second time after a restart.
+    let token = dispatcher.shutdown_token();
+    tokio::spawn(async move {
+        use tokio::signal::unix::{signal, SignalKind};
+        let Ok(mut term) = signal(SignalKind::terminate()) else {
+            return;
+        };
+        term.recv().await;
+        println!("[System] SIGTERM received, shutting down...");
+        if let Ok(done) = token.shutdown() {
+            done.await;
+        }
+    });
+
+    dispatcher.dispatch().await;
 }
