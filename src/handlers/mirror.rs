@@ -334,6 +334,41 @@ async fn generate_link_and_finish(
     }
 }
 
+/// The rclone progress message: file, owner, bar, bytes, stage, speed and ETA.
+fn rclone_status_text(
+    task: &MirrorTask,
+    bytes_done: u64,
+    total_bytes: u64,
+    speed: f64,
+    upload_speed: f64,
+    eta_secs: u64,
+) -> String {
+    let pct = if total_bytes > 0 {
+        ((bytes_done as f64 / total_bytes as f64) * 100.0) as u64
+    } else {
+        0
+    };
+    let filled = (pct / 10).min(10) as usize;
+    let bar = format!("{}{}", "●".repeat(filled), "○".repeat(10 - filled));
+
+    let mut lines = vec![
+        format!("<b>{}:</b> <code>{}</code>", escape_html(&task.file_label), escape_html(&task.filename)),
+        String::new(),
+        format!("Task By {} ( #ID{} )", escape_html(&task.user_name), task.user_id),
+        format!("┣ [{bar}] {pct}%"),
+        format!("┣ Processed → {} of {}", fmt_bytes(bytes_done), fmt_bytes(total_bytes)),
+        format!("┣ Status → {}", escape_html(&task.action_text)),
+    ];
+    if upload_speed > 0.0 {
+        lines.push(format!("┣ Download → {}", fmt_speed(speed)));
+        lines.push(format!("┣ Upload → {}", fmt_speed(upload_speed)));
+    } else {
+        lines.push(format!("┣ Speed → {}", fmt_speed(speed)));
+    }
+    lines.push(format!("┗ ETA → {}", fmt_eta(eta_secs)));
+    lines.join("\n")
+}
+
 async fn run_and_parse_rclone(
     cmd_args: &[&str],
     task: &MirrorTask,
@@ -360,9 +395,29 @@ async fn run_and_parse_rclone(
     ];
     args.extend_from_slice(&gdrive_opts);
 
+    let keyboard = InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
+        "Cancel",
+        format!("cancel_{}", task.task_id),
+    )]]);
+
+    // Show the new stage right away, so the message doesn't stay on the previous
+    // stage's last update (e.g. a download at 99%) until the first stats line.
+    safe_edit_message(
+        bot,
+        task.chat_id,
+        task.status_msg_id,
+        &rclone_status_text(task, 0, task.file_size, 0.0, 0.0, 0),
+        Some(keyboard.clone()),
+        Some(ParseMode::Html),
+    )
+    .await;
+
+    // With --use-json-log rclone writes its logs, stats included, to stderr. Reading
+    // stderr also keeps the pipe drained: when nobody reads it, the pipe fills up and
+    // rclone blocks on its next log line, stalling the transfer for good.
     let mut child = Command::new("rclone")
         .args(&args)
-        .stdout(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| e.to_string())?;
@@ -372,14 +427,10 @@ async fn run_and_parse_rclone(
         *p = Some(pid);
     }
 
-    let stdout = child.stdout.take().ok_or("Failed to capture stdout")?;
-    let mut reader = BufReader::new(stdout).lines();
+    let stderr = child.stderr.take().ok_or("Failed to capture rclone output")?;
+    let mut reader = BufReader::new(stderr).lines();
 
     let mut last_update = Instant::now();
-    let keyboard = InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
-        "Cancel",
-        format!("cancel_{}", task.task_id),
-    )]]);
 
     while let Ok(Some(line)) = reader.next_line().await {
         if task.cancelled.load(Ordering::SeqCst) {
@@ -401,32 +452,7 @@ async fn run_and_parse_rclone(
                     let upload_speed = stats.get("uploadSpeed").and_then(|v| v.as_f64()).unwrap_or(0.0);
                     let eta_secs = stats.get("eta").and_then(|v| v.as_u64()).unwrap_or(0);
 
-                    let pct = if total_bytes > 0 {
-                        ((bytes_done as f64 / total_bytes as f64) * 100.0) as u64
-                    } else {
-                        0
-                    };
-                    let filled = (pct / 10).min(10) as usize;
-                    let bar = format!("{}{}", "●".repeat(filled), "○".repeat(10 - filled));
-
-                    let mut lines = vec![
-                        format!("<b>{}:</b> <code>{}</code>", escape_html(&task.file_label), escape_html(&task.filename)),
-                        String::new(),
-                        format!("Task By {} ( #ID{} )", escape_html(&task.user_name), task.user_id),
-                        format!("┣ [{bar}] {pct}%"),
-                        format!("┣ Processed → {} of {}", fmt_bytes(bytes_done), fmt_bytes(total_bytes)),
-                        format!("┣ Status → {}", escape_html(&task.action_text)),
-                    ];
-
-                    if upload_speed > 0.0 {
-                        lines.push(format!("┣ Download → {}", fmt_speed(speed)));
-                        lines.push(format!("┣ Upload → {}", fmt_speed(upload_speed)));
-                    } else {
-                        lines.push(format!("┣ Speed → {}", fmt_speed(speed)));
-                    }
-                    lines.push(format!("┗ ETA → {}", fmt_eta(eta_secs)));
-
-                    let text = lines.join("\n");
+                    let text = rclone_status_text(task, bytes_done, total_bytes, speed, upload_speed, eta_secs);
                     safe_edit_message(
                         bot,
                         task.chat_id,
