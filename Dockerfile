@@ -14,7 +14,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     aria2 \
     ffmpeg \
-    rclone \
+    unzip \
     docker.io \
     python3 \
     libatomic1 \
@@ -22,6 +22,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && chmod a+rx /usr/local/bin/yt-dlp \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
+
+# Install rclone from upstream: Debian's package is years behind (bookworm ships
+# 1.60), and that version kept restarting large Drive uploads from scratch.
+RUN ARCH="$(dpkg --print-architecture)" \
+    && case "$ARCH" in \
+        amd64|arm64) ;; \
+        *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL "https://downloads.rclone.org/rclone-current-linux-${ARCH}.zip" -o /tmp/rclone.zip \
+    && unzip -q /tmp/rclone.zip -d /tmp/rclone \
+    && install -m 0755 /tmp/rclone/rclone-*/rclone /usr/local/bin/rclone \
+    && rm -rf /tmp/rclone.zip /tmp/rclone \
+    && rclone version
 
 # Install the Node.js
 RUN ARCH="$(dpkg --print-architecture)" \

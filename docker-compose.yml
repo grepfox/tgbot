@@ -20,7 +20,9 @@ services:
       - ./:/app
       - /app/target
       - /var/run/docker.sock:/var/run/docker.sock
-      - ${HOME}/.config/rclone/rclone.conf:/root/.config/rclone/rclone.conf
+      # The whole folder, not just rclone.conf: rclone saves refreshed tokens by
+      # renaming files, which fails on a single-file bind mount.
+      - ${HOME}/.config/rclone:/root/.config/rclone
       - /:/host:ro
       - /proc:/host/proc:ro
       - /sys:/host/sys:ro
