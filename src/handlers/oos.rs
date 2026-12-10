@@ -18,7 +18,7 @@ use crate::utils::{escape_html, fmt_bytes, no_preview, send_edit, InTopic};
 use futures_util::future::join_all;
 use serde::Deserialize;
 use serde_json::Value;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use teloxide::prelude::*;
 use teloxide::types::{
@@ -36,7 +36,7 @@ const HISTORY_LEN: usize = 10;
 /// The brands offered, in menu order.
 const BRANDS: [&str; 3] = ["OnePlus", "OPPO", "realme"];
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Deserialize)]
 struct Release {
     id: String,
     device: String,
@@ -94,13 +94,16 @@ pub async fn resolve_ota_url(url: &str) -> Result<String, String> {
 }
 
 async fn resolve_oplus(url: &str) -> Result<String, String> {
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(20))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let resp = client
+    // Built once and kept, so resolving several regions reuses the connection.
+    static NO_REDIRECT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("building the OTA HTTP client")
+    });
+    let resp = NO_REDIRECT
         .get(url)
+        .timeout(Duration::from_secs(20))
         .header("userId", OTA_USER_ID)
         .send()
         .await
@@ -505,24 +508,16 @@ pub async fn oos_callback(bot: &Bot, q: &CallbackQuery, state: &AppState) -> Res
     // Device labels contain spaces but never ':', so the last ':' splits off the region.
     let split_last = |s: &str| s.rsplit_once(':').map(|(a, b)| (a.to_string(), b.to_string()));
 
-    match step {
-        "B" => {
-            let (text, kb) = brand_menu(&catalog);
-            show(bot, chat_id, message_id, text, Some(kb)).await;
-        }
+    let (text, kb) = match step {
+        "B" => brand_menu(&catalog),
         "b" => {
             let (brand, page) = split_last(rest).unwrap_or_default();
-            let (text, kb) = device_menu(&catalog, &brand, page.parse().unwrap_or(0));
-            show(bot, chat_id, message_id, text, Some(kb)).await;
+            device_menu(&catalog, &brand, page.parse().unwrap_or(0))
         }
-        "d" => {
-            let (text, kb) = region_menu(&catalog, rest);
-            show(bot, chat_id, message_id, text, Some(kb)).await;
-        }
+        "d" => region_menu(&catalog, rest),
         "h" => {
             let (device, region) = split_last(rest).unwrap_or_default();
-            let (text, kb) = history_menu(&catalog, &device, &region);
-            show(bot, chat_id, message_id, text, Some(kb)).await;
+            history_menu(&catalog, &device, &region)
         }
         "r" | "v" => {
             let release = if step == "v" {
@@ -543,11 +538,11 @@ pub async fn oos_callback(bot: &Bot, q: &CallbackQuery, state: &AppState) -> Res
             );
             show(bot, chat_id, message_id, resolving, None).await;
             let text = releases_text(&release.device, &[release]).await;
-            let kb = result_keyboard(&release.device, &release.region);
-            show(bot, chat_id, message_id, text, Some(kb)).await;
+            (text, result_keyboard(&release.device, &release.region))
         }
-        _ => {}
-    }
+        _ => return Ok(()),
+    };
+    show(bot, chat_id, message_id, text, Some(kb)).await;
     Ok(())
 }
 
@@ -676,7 +671,7 @@ pub async fn oos_cmd(bot: &Bot, msg: &Message, args: &[String], state: &AppState
                 return Ok(());
             }
         },
-        None => regions.clone(),
+        None => regions,
     };
     let releases: Vec<&Release> = wanted.iter().filter_map(|r| latest(&catalog, device, r)).collect();
 
