@@ -1,5 +1,5 @@
 use crate::state::AppState;
-use crate::utils::{escape_html, fmt_eta};
+use crate::utils::{escape_html, fmt_eta, no_preview, safe_edit_message};
 use regex::Regex;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -8,7 +8,7 @@ use crate::utils::InTopic;
 use teloxide::prelude::*;
 use teloxide::types::{
     InlineKeyboardButton, InlineKeyboardMarkup, InputFile, InputMedia, InputMediaPhoto,
-    InputMediaVideo, LinkPreviewOptions, Message, ParseMode, ReplyParameters,
+    InputMediaVideo, Message, ParseMode, ReplyParameters,
 };
 use tokio::process::Command;
 use url::Url;
@@ -672,9 +672,15 @@ pub async fn social_media_handler(
     }
 
     if downloaded_items.is_none() {
-        let _ = bot
-            .edit_message_text(msg.chat.id, status_msg.id, format!("Downloading from {platform}..."))
-            .await;
+        safe_edit_message(
+            &bot,
+            msg.chat.id,
+            status_msg.id,
+            &format!("Downloading from {platform}..."),
+            None,
+            None,
+        )
+        .await;
 
         let ytdl_cmd = if Path::new("/home/gnsh/web/yted/venv/bin/yt-dlp").exists() {
             "/home/gnsh/web/yted/venv/bin/yt-dlp"
@@ -776,13 +782,15 @@ pub async fn social_media_handler(
             let reason = download_error
                 .as_deref()
                 .unwrap_or("yt-dlp returned no media");
-            let _ = bot
-                .edit_message_text(
-                    msg.chat.id,
-                    status_msg.id,
-                    format!("Could not fetch content from {platform}: {}", reason.chars().take(300).collect::<String>()),
-                )
-                .await;
+            safe_edit_message(
+                &bot,
+                msg.chat.id,
+                status_msg.id,
+                &format!("Could not fetch content from {platform}: {}", reason.chars().take(300).collect::<String>()),
+                None,
+                None,
+            )
+            .await;
             let _ = tokio::fs::remove_dir_all(&temp_dir).await;
             return Ok(());
         }
@@ -790,25 +798,24 @@ pub async fn social_media_handler(
 
     if items.is_empty() {
         let _ = bot.delete_message(msg.chat.id, status_msg.id).await;
-        let link_opts = LinkPreviewOptions {
-            is_disabled: true,
-            url: None,
-            prefer_small_media: false,
-            prefer_large_media: false,
-            show_above_text: false,
-        };
         bot.send_message(msg.chat.id, caption).in_topic(&msg)
             .parse_mode(ParseMode::Html)
             .reply_parameters(ReplyParameters::new(msg.id))
-            .link_preview_options(link_opts)
+            .link_preview_options(no_preview())
             .await?;
         let _ = tokio::fs::remove_dir_all(&temp_dir).await;
         return Ok(());
     }
 
-    let _ = bot
-        .edit_message_text(msg.chat.id, status_msg.id, "Uploading to Telegram...")
-        .await;
+    safe_edit_message(
+        &bot,
+        msg.chat.id,
+        status_msg.id,
+        "Uploading to Telegram...",
+        None,
+        None,
+    )
+    .await;
 
     let upload_limit = if state.config.is_local_api() {
         2000 * 1024 * 1024
@@ -830,17 +837,12 @@ pub async fn social_media_handler(
             .to_string_lossy()
             .to_string();
 
-        let _ = bot
-            .edit_message_text(
-                msg.chat.id,
-                status_msg.id,
-                format!(
-                    "File is {} MB (> {} MB limit).\nUploading to Google Drive...",
-                    total_size / (1024 * 1024),
-                    upload_limit / (1024 * 1024)
-                ),
-            )
-            .await;
+        let text = format!(
+            "File is {} MB (> {} MB limit).\nUploading to Google Drive...",
+            total_size / (1024 * 1024),
+            upload_limit / (1024 * 1024)
+        );
+        safe_edit_message(&bot, msg.chat.id, status_msg.id, &text, None, None).await;
 
         let _ = Command::new("rclone")
             .args([

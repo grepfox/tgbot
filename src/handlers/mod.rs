@@ -10,26 +10,15 @@ pub mod tdl;
 pub mod tracker;
 
 use crate::state::AppState;
+use crate::utils::{command_sender, parse_command, text_of};
 use teloxide::prelude::*;
 use teloxide::types::{CallbackQuery, Message};
 
 pub async fn handle_message(bot: Bot, msg: Message, state: AppState) -> ResponseResult<()> {
-    let full_text = msg
-        .text()
-        .or_else(|| msg.caption())
-        .unwrap_or_default()
-        .trim();
+    let full_text = text_of(&msg).trim();
 
-    if full_text.starts_with('/') {
-        let mut parts = full_text.split_whitespace();
-        let cmd_with_slash = parts.next().unwrap_or_default();
-        let cmd = cmd_with_slash
-            .trim_start_matches('/')
-            .split('@')
-            .next()
-            .unwrap_or_default();
-
-        let args: Vec<String> = parts.map(|s| s.to_string()).collect();
+    if let Some((cmd, args)) = parse_command(full_text) {
+        let args: Vec<String> = args.map(str::to_string).collect();
 
         match cmd {
             "start" | "help" => {
@@ -76,6 +65,17 @@ pub async fn handle_callback_query(
     q: CallbackQuery,
     state: AppState,
 ) -> ResponseResult<()> {
+    // A menu sent as a reply to a command belongs to whoever sent the command.
+    let owner = q.message.as_ref().and_then(|m| m.regular_message()).and_then(command_sender);
+    if owner.is_some_and(|owner| owner != q.from.id) {
+        let _ = bot
+            .answer_callback_query(q.id.clone())
+            .text("Only the person who ran this command can use these buttons.")
+            .show_alert(true)
+            .await;
+        return Ok(());
+    }
+
     let data = q.data.as_deref().unwrap_or_default();
     if data.starts_with("track_") {
         tracker::source_tracker_callback(&bot, &q, &state).await?;

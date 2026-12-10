@@ -10,10 +10,11 @@
 //! `oos:B`, `oos:b:<brand>:<page>`, `oos:d:<device>`, `oos:r:<device>:<region>`,
 //! `oos:h:<device>:<region>`, `oos:v:<release id>`.
 //!
-//! Menus reply to the `/oos` message, and only its sender can press their buttons.
+//! Menus reply to the `/oos` message, so only its sender can press their buttons
+//! (checked in `handlers::handle_callback_query`).
 
 use crate::state::AppState;
-use crate::utils::{escape_html, fmt_bytes, InTopic};
+use crate::utils::{escape_html, fmt_bytes, no_preview, send_edit, InTopic};
 use futures_util::future::join_all;
 use serde::Deserialize;
 use serde_json::Value;
@@ -21,7 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use teloxide::prelude::*;
 use teloxide::types::{
-    CallbackQuery, ChatId, InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions, Message,
+    CallbackQuery, ChatId, InlineKeyboardButton, InlineKeyboardMarkup, Message,
     MessageId, ParseMode, ReplyParameters,
 };
 
@@ -72,16 +73,6 @@ fn catalog_url() -> String {
         .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| DEFAULT_CATALOG.to_string())
-}
-
-fn no_preview() -> LinkPreviewOptions {
-    LinkPreviewOptions {
-        is_disabled: true,
-        url: None,
-        prefer_small_media: false,
-        prefer_large_media: false,
-        show_above_text: false,
-    }
 }
 
 // ── Link resolving ───────────────────────────────────────────────────────────
@@ -490,42 +481,14 @@ async fn show(bot: &Bot, chat_id: ChatId, message_id: MessageId, text: String, k
     if let Some(kb) = kb {
         req = req.reply_markup(kb);
     }
-    // "message is not modified" when a button is pressed twice is harmless.
-    let _ = req.await;
-}
-
-/// Who ran the `/oos` that a menu answers: menus are sent as replies to the command.
-/// `None` (anyone may press) for menus whose command was deleted, menus that predate
-/// this check, and commands sent by anonymous admins or as a channel, whose real sender
-/// Telegram hides.
-fn menu_owner(menu: &Message) -> Option<UserId> {
-    let cmd = menu.reply_to_message()?;
-    // Parse the command the way `handlers::handle_message` does.
-    let text = cmd.text().or_else(|| cmd.caption())?.trim();
-    let name = text.split_whitespace().next()?.strip_prefix('/')?.split('@').next()?;
-    if name != "oos" || cmd.sender_chat.is_some() {
-        return None;
-    }
-    cmd.from.as_ref().map(|u| u.id)
+    send_edit(req).await;
 }
 
 pub async fn oos_callback(bot: &Bot, q: &CallbackQuery, state: &AppState) -> ResponseResult<()> {
+    let _ = bot.answer_callback_query(q.id.clone()).await;
     let Some(message) = &q.message else {
-        let _ = bot.answer_callback_query(q.id.clone()).await;
         return Ok(());
     };
-    // Only the person who ran /oos may use its buttons.
-    if let Some(owner) = message.regular_message().and_then(menu_owner) {
-        if owner != q.from.id {
-            let _ = bot
-                .answer_callback_query(q.id.clone())
-                .text("Only the person who ran /oos can use these buttons. Run /oos yourself.")
-                .show_alert(true)
-                .await;
-            return Ok(());
-        }
-    }
-    let _ = bot.answer_callback_query(q.id.clone()).await;
     let chat_id = message.chat().id;
     let message_id = message.id();
 

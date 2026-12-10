@@ -1,12 +1,12 @@
 use crate::state::AppState;
-use crate::utils::escape_html;
+use crate::utils::{escape_html, no_preview, safe_edit_message, send_edit};
 use chrono::{Duration, Utc};
 use serde_json::Value;
 use crate::utils::InTopic;
 use teloxide::prelude::*;
 use teloxide::types::{
     CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, InputFile,
-    LinkPreviewOptions, Message, ParseMode,
+    Message, ParseMode,
 };
 
 pub async fn source_tracker_cmd(bot: &Bot, msg: &Message) -> ResponseResult<()> {
@@ -47,13 +47,15 @@ pub async fn source_tracker_callback(
     let chat_id = message.chat().id;
     let message_id = message.id();
 
-    let _ = bot
-        .edit_message_text(
-            chat_id,
-            message_id,
-            format!("Fetching recent commits for {org}..."),
-        )
-        .await;
+    safe_edit_message(
+        bot,
+        chat_id,
+        message_id,
+        &format!("Fetching recent commits for {org}..."),
+        None,
+        None,
+    )
+    .await;
 
     let one_week_ago = (Utc::now() - Duration::days(7)).format("%Y-%m-%d").to_string();
     let base_url = format!("https://api.github.com/search/commits?q=org:{org}+committer-date:>{one_week_ago}");
@@ -85,39 +87,45 @@ pub async fn source_tracker_callback(
                     }
                 } else {
                     if page == 1 {
-                        let _ = bot
-                            .edit_message_text(
-                                chat_id,
-                                message_id,
-                                format!("Failed to fetch commits. GitHub API Status: {}", resp.status()),
-                            )
-                            .await;
+                        safe_edit_message(
+                            bot,
+                            chat_id,
+                            message_id,
+                            &format!("Failed to fetch commits. GitHub API Status: {}", resp.status()),
+                            None,
+                            None,
+                        )
+                        .await;
                         return Ok(());
                     }
                     break;
                 }
             }
             Err(e) => {
-                let _ = bot
-                    .edit_message_text(
-                        chat_id,
-                        message_id,
-                        format!("Error fetching commits: {e}"),
-                    )
-                    .await;
+                safe_edit_message(
+                    bot,
+                    chat_id,
+                    message_id,
+                    &format!("Error fetching commits: {e}"),
+                    None,
+                    None,
+                )
+                .await;
                 return Ok(());
             }
         }
     }
 
     if commits.is_empty() {
-        let _ = bot
-            .edit_message_text(
-                chat_id,
-                message_id,
-                format!("No commits found in the past week for {org}."),
-            )
-            .await;
+        safe_edit_message(
+            bot,
+            chat_id,
+            message_id,
+            &format!("No commits found in the past week for {org}."),
+            None,
+            None,
+        )
+        .await;
         return Ok(());
     }
 
@@ -171,13 +179,15 @@ pub async fn source_tracker_callback(
         let temp_file_path = std::env::temp_dir().join(format!("{org}_recent_commits_{}.txt", uuid::Uuid::new_v4()));
         let _ = tokio::fs::write(&temp_file_path, &plain_msg).await;
 
-        let _ = bot
-            .edit_message_text(
-                chat_id,
-                message_id,
-                "Too many commits to display! Sending as a file...",
-            )
-            .await;
+        safe_edit_message(
+            bot,
+            chat_id,
+            message_id,
+            "Too many commits to display! Sending as a file...",
+            None,
+            None,
+        )
+        .await;
 
         let input_file = InputFile::file(&temp_file_path).file_name(format!("{org}_recent_commits.txt"));
         let mut req = bot
@@ -190,18 +200,12 @@ pub async fn source_tracker_callback(
 
         let _ = tokio::fs::remove_file(&temp_file_path).await;
     } else {
-        let link_opts = LinkPreviewOptions {
-            is_disabled: true,
-            url: None,
-            prefer_small_media: false,
-            prefer_large_media: false,
-            show_above_text: false,
-        };
-        let _ = bot
-            .edit_message_text(chat_id, message_id, html_msg)
-            .parse_mode(ParseMode::Html)
-            .link_preview_options(link_opts)
-            .await;
+        send_edit(
+            bot.edit_message_text(chat_id, message_id, html_msg)
+                .parse_mode(ParseMode::Html)
+                .link_preview_options(no_preview()),
+        )
+        .await;
     }
 
     Ok(())

@@ -1,10 +1,10 @@
 use crate::state::AppState;
-use crate::utils::safe_edit_message;
+use crate::utils::{no_preview, safe_edit_message, send_edit};
 use std::path::{Path, PathBuf};
 use teloxide::net::Download;
 use crate::utils::InTopic;
 use teloxide::prelude::*;
-use teloxide::types::{FileId, LinkPreviewOptions, Message, MessageId};
+use teloxide::types::{FileId, Message, MessageId};
 use tokio::fs::File;
 use tokio::process::Command;
 
@@ -39,20 +39,11 @@ pub async fn upload_to_pastebin(
 async fn edit_paste_success(bot: &Bot, chat_id: ChatId, message_id: MessageId, url: &str) {
     let raw_url = format!("{}/raw", url.trim_end_matches('/'));
     let text = format!("Pasted successfully: {url}\nView Raw: {raw_url}");
-    let link_opts = LinkPreviewOptions {
-        is_disabled: true,
-        url: None,
-        prefer_small_media: false,
-        prefer_large_media: false,
-        show_above_text: false,
-    };
-    if let Err(e) = bot
-        .edit_message_text(chat_id, message_id, text)
-        .link_preview_options(link_opts)
-        .await
-    {
-        eprintln!("Edit message error: {e}");
-    }
+    send_edit(
+        bot.edit_message_text(chat_id, message_id, text)
+            .link_preview_options(no_preview()),
+    )
+    .await;
 }
 
 pub async fn download_telegram_file(

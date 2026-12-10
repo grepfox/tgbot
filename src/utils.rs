@@ -1,8 +1,9 @@
 use std::fs::File;
-use std::io::{Read, Write};
+use std::future::IntoFuture;
 use std::path::{Path, PathBuf};
 use teloxide::prelude::*;
-use teloxide::types::{ChatId, InlineKeyboardMarkup, MessageId, ParseMode};
+use teloxide::types::{ChatId, InlineKeyboardMarkup, LinkPreviewOptions, MessageId, ParseMode, UserId};
+use teloxide::{ApiError, RequestError};
 use walkdir::WalkDir;
 use zip::write::SimpleFileOptions;
 use zip::CompressionMethod;
@@ -44,6 +45,51 @@ pub fn escape_html(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+/// The text of a message, or the caption of a media message (commands work in both).
+pub fn text_of(msg: &Message) -> &str {
+    msg.text().or_else(|| msg.caption()).unwrap_or_default()
+}
+
+/// The command name and arguments, if `text` is a bot command:
+/// `/oos@my_bot 13 IN` gives `("oos", ["13", "IN"])`.
+pub fn parse_command(text: &str) -> Option<(&str, std::str::SplitWhitespace<'_>)> {
+    let mut parts = text.split_whitespace();
+    let name = parts.next()?.strip_prefix('/')?.split('@').next()?;
+    Some((name, parts))
+}
+
+/// The user who sent the command that `reply` answers. `None` if `reply` doesn't
+/// answer a command, or the command came from an anonymous admin or a channel,
+/// whose real sender Telegram hides.
+pub fn command_sender(reply: &Message) -> Option<UserId> {
+    let cmd = reply.reply_to_message()?;
+    parse_command(text_of(cmd))?;
+    if cmd.sender_chat.is_some() {
+        return None;
+    }
+    cmd.from.as_ref().map(|u| u.id)
+}
+
+/// Link previews off, for messages that contain download links.
+pub fn no_preview() -> LinkPreviewOptions {
+    LinkPreviewOptions {
+        is_disabled: true,
+        url: None,
+        prefer_small_media: false,
+        prefer_large_media: false,
+        show_above_text: false,
+    }
+}
+
+/// Send an edit request, ignoring Telegram's "message is not modified" error (an edit
+/// to the same text, e.g. a button pressed twice) and logging any other error.
+pub async fn send_edit<T>(req: impl IntoFuture<Output = Result<T, RequestError>>) {
+    match req.await {
+        Ok(_) | Err(RequestError::Api(ApiError::MessageNotModified)) => {}
+        Err(e) => eprintln!("Edit message error: {e}"),
+    }
+}
+
 pub async fn safe_edit_message(
     bot: &Bot,
     chat_id: ChatId,
@@ -59,14 +105,11 @@ pub async fn safe_edit_message(
     if let Some(pm) = parse_mode {
         req = req.parse_mode(pm);
     }
-    if let Err(e) = req.await {
-        let err_str = e.to_string();
-        if !err_str.contains("Message is not modified") {
-            eprintln!("Edit message error: {err_str}");
-        }
-    }
+    send_edit(req).await;
 }
 
+/// Zip a file or folder next to it as `zip_name`. Blocking: run it with
+/// `spawn_blocking`. Files are streamed, so large ones don't have to fit in memory.
 pub fn zip_path(src_path: &Path, zip_name: &str) -> std::io::Result<PathBuf> {
     let parent = src_path
         .parent()
@@ -90,10 +133,7 @@ pub fn zip_path(src_path: &Path, zip_name: &str) -> std::io::Result<PathBuf> {
             let name_str = name.to_string_lossy();
             if path.is_file() {
                 zip.start_file(name_str, options)?;
-                let mut f = File::open(path)?;
-                let mut buffer = Vec::new();
-                f.read_to_end(&mut buffer)?;
-                zip.write_all(&buffer)?;
+                std::io::copy(&mut File::open(path)?, &mut zip)?;
             } else if !name.as_os_str().is_empty() {
                 zip.add_directory(name_str, options)?;
             }
@@ -104,10 +144,7 @@ pub fn zip_path(src_path: &Path, zip_name: &str) -> std::io::Result<PathBuf> {
             .unwrap_or_default()
             .to_string_lossy();
         zip.start_file(file_name, options)?;
-        let mut f = File::open(src_path)?;
-        let mut buffer = Vec::new();
-        f.read_to_end(&mut buffer)?;
-        zip.write_all(&buffer)?;
+        std::io::copy(&mut File::open(src_path)?, &mut zip)?;
     }
 
     zip.finish()?;
