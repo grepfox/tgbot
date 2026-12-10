@@ -1,11 +1,11 @@
 use crate::handlers::mirror::{drive_link_keyboard, DRIVE_DIR, DRIVE_FLAGS};
 use crate::state::AppState;
-use crate::utils::{escape_html, fmt_eta, no_preview, safe_edit_message};
+use crate::utils::{escape_html, fmt_bytes, fmt_eta, no_preview, safe_edit_message, InTopic};
 use regex::Regex;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::Instant;
-use crate::utils::InTopic;
 use teloxide::prelude::*;
 use teloxide::types::{
     InputFile, InputMedia, InputMediaPhoto,
@@ -20,12 +20,43 @@ const COBALT_APIS: &[&str] = &["https://cobaltapi.cjs.nz"];
 // Embed-fixer hosts that redirect straight to the media file for bot user agents.
 const INSTAGRAM_EMBED_HOSTS: &[&str] = &["kkinstagram.com"];
 
+/// Captions are cut to this many characters (Telegram allows 1024, with room left
+/// for the header lines).
+const CAPTION_MAX: usize = 900;
+/// User agent for downloading tweet media.
+const DESKTOP_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36";
+
+fn regex(re: &str) -> Regex {
+    Regex::new(re).unwrap()
+}
+
 pub fn detect_social_url(text: &str) -> Option<String> {
-    let re = Regex::new(
-        r"(?i)https?://(?:www\.)?(?:(?:twitter\.com|x\.com)/(?:i/)?\S+/status(?:es)?/\d+|t\.co/\S+|(?:youtube\.com/(?:watch|shorts|live)\S*|youtu\.be/\S+)|(?:instagram\.com|instagr\.am)/(?:p|reel|tv)/[A-Za-z0-9_-]+/?\S*)",
-    )
-    .unwrap();
-    re.find(text).map(|m| m.as_str().to_string())
+    static SOCIAL_URL: LazyLock<Regex> = LazyLock::new(|| {
+        regex(r"(?i)https?://(?:www\.)?(?:(?:twitter\.com|x\.com)/(?:i/)?\S+/status(?:es)?/\d+|t\.co/\S+|(?:youtube\.com/(?:watch|shorts|live)\S*|youtu\.be/\S+)|(?:instagram\.com|instagr\.am)/(?:p|reel|tv)/[A-Za-z0-9_-]+/?\S*)")
+    });
+    SOCIAL_URL.find(text).map(|m| m.as_str().to_string())
+}
+
+/// `s` cut to `max` characters, with "..." when it was longer.
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() > max {
+        format!("{}...", s.chars().take(max).collect::<String>())
+    } else {
+        s.to_string()
+    }
+}
+
+/// Tweet text without its trailing t.co link, runs of spaces turned into line breaks,
+/// cut to the caption length.
+fn clean_tweet_text(text: &str) -> String {
+    static TRAILING_TCO: LazyLock<Regex> = LazyLock::new(|| regex(r"\s*https?://t\.co/[a-zA-Z0-9]+$"));
+    static SPACES: LazyLock<Regex> = LazyLock::new(|| regex(r" {2,}"));
+    let text = TRAILING_TCO.replace(text, "");
+    truncate(&SPACES.replace_all(&text, "\n"), CAPTION_MAX)
+}
+
+fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
+    v.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
 pub fn platform_of(url: &str) -> &'static str {
@@ -41,12 +72,7 @@ pub fn platform_of(url: &str) -> &'static str {
     }
 }
 
-pub fn build_caption(
-    info: &Value,
-    platform: &str,
-    source_url: Option<&str>,
-    max_len: usize,
-) -> String {
+pub fn build_caption(info: &Value, platform: &str, source_url: &str) -> String {
     let title = info
         .get("title")
         .and_then(|v| v.as_str())
@@ -64,38 +90,15 @@ pub fn build_caption(
         .unwrap_or_default()
         .trim();
 
+    let source = format!("<b>source:</b> <a href=\"{source_url}\">link</a>");
+
     if platform == "X" {
-        let mut tweet_text = if !description.is_empty() {
-            description.to_string()
-        } else {
-            title.to_string()
-        };
-
-        let tco_re = Regex::new(r"\s*https?://t\.co/[a-zA-Z0-9]+$").unwrap();
-        tweet_text = tco_re.replace(&tweet_text, "").to_string();
-
-        let space_re = Regex::new(r" {2,}").unwrap();
-        tweet_text = space_re.replace_all(&tweet_text, "\n").to_string();
-
-        if tweet_text.chars().count() > max_len {
-            let truncated: String = tweet_text.chars().take(max_len).collect();
-            tweet_text = format!("{truncated}...");
-        }
-
-        let mut lines = vec!["<b>app: X</b>".to_string()];
-        if let Some(src) = source_url {
-            lines.push(format!("<b>source:</b> <a href=\"{src}\">link</a>"));
-        }
+        let tweet_text = clean_tweet_text(if !description.is_empty() { description } else { title });
+        let mut lines = vec!["<b>app: X</b>".to_string(), source];
 
         if let Some(qrt) = info.get("_qrt") {
-            let qrt_text_raw = qrt.get("text").and_then(|v| v.as_str()).unwrap_or_default();
-            let mut qrt_text = tco_re.replace(qrt_text_raw, "").to_string();
-            qrt_text = space_re.replace_all(&qrt_text, "\n").to_string();
-            if qrt_text.chars().count() > max_len {
-                let truncated: String = qrt_text.chars().take(max_len).collect();
-                qrt_text = format!("{truncated}...");
-            }
-            let qrt_user = qrt.get("user_name").and_then(|v| v.as_str()).unwrap_or_default();
+            let qrt_text = clean_tweet_text(str_of(qrt, "text"));
+            let qrt_user = str_of(qrt, "user_name");
             if !qrt_user.is_empty() {
                 lines.push(format!("user: <b>{} (Quoted)</b>", escape_html(qrt_user)));
             }
@@ -111,21 +114,8 @@ pub fn build_caption(
         lines.push(format!("<blockquote>{}</blockquote>", escape_html(&tweet_text)));
         lines.join("\n")
     } else {
-        let mut caption_text = if !title.is_empty() {
-            title.to_string()
-        } else {
-            description.to_string()
-        };
-
-        if caption_text.chars().count() > max_len {
-            let truncated: String = caption_text.chars().take(max_len).collect();
-            caption_text = format!("{truncated}...");
-        }
-
-        let mut lines = vec![format!("<b>app: {platform}</b>")];
-        if let Some(src) = source_url {
-            lines.push(format!("<b>source:</b> <a href=\"{src}\">link</a>"));
-        }
+        let caption_text = truncate(if !title.is_empty() { title } else { description }, CAPTION_MAX);
+        let mut lines = vec![format!("<b>app: {platform}</b>"), source];
         if !uploader.is_empty() {
             lines.push(format!("user: <b>{}</b>", escape_html(uploader)));
         }
@@ -150,17 +140,21 @@ async fn extract_instagram_metadata_googlebot(client: &reqwest::Client, url_str:
         _ => return Value::Null,
     };
 
-    let meta_re = Regex::new(r"(?i)<meta\s+[^>]*>").unwrap();
-    let prop_re = Regex::new(r#"(?i)(?:property|name)\s*=\s*["']([^"']+)["']"#).unwrap();
-    let content_re = Regex::new(r#"(?i)content\s*=\s*["']([^"']+)["']"#).unwrap();
+    static META: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)<meta\s+[^>]*>"));
+    static PROP: LazyLock<Regex> = LazyLock::new(|| regex(r#"(?i)(?:property|name)\s*=\s*["']([^"']+)["']"#));
+    static CONTENT: LazyLock<Regex> = LazyLock::new(|| regex(r#"(?i)content\s*=\s*["']([^"']+)["']"#));
+    static TITLE_UPLOADER: LazyLock<Regex> = LazyLock::new(|| regex(r"^(.+?)\s+on\s+Instagram"));
+    static TWITTER_UPLOADER: LazyLock<Regex> = LazyLock::new(|| regex(r"^(.+?)\s*\("));
+    static DESC_QUOTE: LazyLock<Regex> = LazyLock::new(|| regex(r#":\s*"(.*)"\s*\.?\s*$"#));
+    static TITLE_QUOTE: LazyLock<Regex> = LazyLock::new(|| regex(r#":\s*"(.*)"\s*$"#));
 
     let mut description = String::new();
     let mut title = String::new();
     let mut twitter_title = String::new();
 
-    for mat in meta_re.find_iter(&html) {
+    for mat in META.find_iter(&html) {
         let tag = mat.as_str();
-        if let (Some(pcaps), Some(ccaps)) = (prop_re.captures(tag), content_re.captures(tag)) {
+        if let (Some(pcaps), Some(ccaps)) = (PROP.captures(tag), CONTENT.captures(tag)) {
             let prop = pcaps.get(1).map(|m| m.as_str().to_lowercase()).unwrap_or_default();
             let content = ccaps.get(1).map(|m| m.as_str().trim()).unwrap_or_default();
 
@@ -179,25 +173,19 @@ async fn extract_instagram_metadata_googlebot(client: &reqwest::Client, url_str:
     }
 
     let mut uploader = String::new();
-    let title_uploader_re = Regex::new(r"^(.+?)\s+on\s+Instagram").unwrap();
-    if let Some(caps) = title_uploader_re.captures(&title) {
+    if let Some(caps) = TITLE_UPLOADER.captures(&title) {
         uploader = caps.get(1).map(|m| m.as_str().trim().to_string()).unwrap_or_default();
     } else if !twitter_title.is_empty() {
-        let tw_uploader_re = Regex::new(r"^(.+?)\s*\(").unwrap();
-        if let Some(caps) = tw_uploader_re.captures(&twitter_title) {
+        if let Some(caps) = TWITTER_UPLOADER.captures(&twitter_title) {
             uploader = caps.get(1).map(|m| m.as_str().trim().to_string()).unwrap_or_default();
         }
     }
 
-    let desc_quote_re = Regex::new(r#":\s*"(.*)"\s*\.?\s*$"#).unwrap();
     let mut post_text = String::new();
-    if let Some(caps) = desc_quote_re.captures(&description) {
+    if let Some(caps) = DESC_QUOTE.captures(&description) {
         post_text = caps.get(1).map(|m| m.as_str().trim().to_string()).unwrap_or_default();
-    } else {
-        let title_quote_re = Regex::new(r#":\s*"(.*)"\s*$"#).unwrap();
-        if let Some(caps) = title_quote_re.captures(&title) {
-            post_text = caps.get(1).map(|m| m.as_str().trim().to_string()).unwrap_or_default();
-        }
+    } else if let Some(caps) = TITLE_QUOTE.captures(&title) {
+        post_text = caps.get(1).map(|m| m.as_str().trim().to_string()).unwrap_or_default();
     }
 
     if post_text.is_empty() {
@@ -354,276 +342,153 @@ async fn download_instagram_media_embed(
     None
 }
 
-async fn download_x_media_vxtwitter(
-    client: &reqwest::Client,
-    tweet_id: &str,
-    out_dir: &Path,
-) -> Option<(Vec<CobaltItem>, Value)> {
-    let api_url = format!("https://api.vxtwitter.com/status/{tweet_id}");
-    let resp = client.get(&api_url).send().await.ok()?;
-    if !resp.status().is_success() {
-        return None;
-    }
-    let data = resp.json::<Value>().await.ok()?;
-
-    let mut media_extended = data
-        .get("media_extended")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-
-    let qrt_data = data.get("qrt").cloned();
-    if let Some(ref qrt) = qrt_data {
-        if let Some(qrt_media) = qrt.get("media_extended").and_then(|v| v.as_array()) {
-            media_extended.extend(qrt_media.clone());
-        }
-    }
-
-    let mut info = serde_json::json!({
-        "id": tweet_id,
-        "title": format!("{} - {}", data.get("user_name").and_then(|v| v.as_str()).unwrap_or_default(), data.get("text").and_then(|v| v.as_str()).unwrap_or_default()),
-        "description": data.get("text").and_then(|v| v.as_str()).unwrap_or_default(),
-        "uploader": data.get("user_name").and_then(|v| v.as_str()).unwrap_or_default(),
-        "uploader_id": data.get("user_screen_name").and_then(|v| v.as_str()).unwrap_or_default(),
-        "_qrt": qrt_data,
-        "_has_media": !media_extended.is_empty()
-    });
-
-    let mut video_url: Option<String> = None;
-    let mut photo_urls: Vec<String> = Vec::new();
-
-    for item in &media_extended {
-        let item_type = item.get("type").and_then(|v| v.as_str()).unwrap_or_default();
-        let item_url = item.get("url").and_then(|v| v.as_str()).unwrap_or_default();
-        if item_type == "video" || item_type == "gif" {
-            if video_url.is_none() && !item_url.is_empty() {
-                video_url = Some(item_url.to_string());
-                if let Some(size) = item.get("size") {
-                    info["width"] = size.get("width").cloned().unwrap_or(Value::from(0));
-                    info["height"] = size.get("height").cloned().unwrap_or(Value::from(0));
-                }
-            }
-        } else if item_type == "image" || item_type == "photo" {
-            if !item_url.is_empty() {
-                photo_urls.push(item_url.to_string());
-            }
-        }
-    }
-
-    if let Some(v_url) = video_url {
-        let out_path = out_dir.join(format!("{tweet_id}.mp4"));
-        let dl_resp = client
-            .get(&v_url)
-            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-            .send()
-            .await
-            .ok()?;
-        if dl_resp.status().is_success() {
-            let bytes = dl_resp.bytes().await.ok()?;
-            tokio::fs::write(&out_path, &bytes).await.ok()?;
-            return Some((
-                vec![CobaltItem {
-                    is_video: true,
-                    path: out_path,
-                }],
-                info,
-            ));
-        }
-    }
-
-    if !photo_urls.is_empty() {
-        let mut downloaded = Vec::new();
-        for (i, p_url) in photo_urls.iter().enumerate() {
-            let out_path = out_dir.join(format!("x_img_{i}.jpg"));
-            let dl_resp = client
-                .get(p_url)
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                .send()
-                .await;
-            if let Ok(resp) = dl_resp {
-                if resp.status().is_success() {
-                    if let Ok(bytes) = resp.bytes().await {
-                        if tokio::fs::write(&out_path, &bytes).await.is_ok() {
-                            downloaded.push(CobaltItem {
-                                is_video: false,
-                                path: out_path,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-        if !downloaded.is_empty() {
-            return Some((downloaded, info));
-        }
-    }
-
-    Some((Vec::new(), info))
+/// What a tweet API returned about a tweet and the tweet it quotes.
+struct Tweet {
+    /// Caption fields for `build_caption`, plus the video size.
+    info: Value,
+    video_url: Option<String>,
+    photo_urls: Vec<String>,
+    /// Whether there is any media; text-only tweets are sent as just the caption.
+    has_media: bool,
 }
 
-async fn download_x_media_fxtwitter(
-    client: &reqwest::Client,
-    tweet_id: &str,
-    out_dir: &Path,
-) -> Option<(Vec<CobaltItem>, Value)> {
-    let api_url = format!("https://api.fxtwitter.com/status/{tweet_id}");
-    let resp = client.get(&api_url).send().await.ok()?;
+async fn get_json(client: &reqwest::Client, url: &str) -> Option<Value> {
+    let resp = client.get(url).send().await.ok()?;
     if !resp.status().is_success() {
         return None;
     }
-    let data = resp.json::<Value>().await.ok()?;
-    let tweet = data.get("tweet").or_else(|| data.get("status"))?;
+    resp.json().await.ok()
+}
 
-    let author = tweet.get("author");
-    let author_name = author
-        .and_then(|a| a.get("name"))
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
-    let screen_name = author
-        .and_then(|a| a.get("screen_name"))
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
-    let text = tweet.get("text").and_then(|v| v.as_str()).unwrap_or_default();
-
-    fn media_all(t: &Value) -> Vec<Value> {
-        t.get("media")
-            .and_then(|m| m.get("all"))
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default()
-    }
-
-    let quote = tweet.get("quote").cloned();
-    let mut all_media = media_all(tweet);
-    if let Some(ref q) = quote {
-        all_media.extend(media_all(q));
-    }
-
-    let qrt = quote.map(|q| {
-        serde_json::json!({
-            "text": q.get("text").and_then(|v| v.as_str()).unwrap_or_default(),
-            "user_name": q
-                .get("author")
-                .and_then(|a| a.get("name"))
-                .and_then(|v| v.as_str())
-                .unwrap_or_default(),
-        })
-    });
-
-    let mut info = serde_json::json!({
-        "id": tweet_id,
-        "title": format!("{author_name} - {text}"),
-        "description": text,
-        "uploader": author_name,
-        "uploader_id": screen_name,
-        "_qrt": qrt,
-        "_has_media": !all_media.is_empty(),
-    });
-
-    let mut video_url: Option<String> = None;
-    let mut photo_urls: Vec<String> = Vec::new();
-
-    for item in &all_media {
-        let item_type = item.get("type").and_then(|v| v.as_str()).unwrap_or_default();
-        let item_url = item.get("url").and_then(|v| v.as_str()).unwrap_or_default();
-        if item_url.is_empty() {
+/// The first video (or gif) item with its URL, and the photo URLs, among media items.
+fn pick_media<'a>(items: &[&'a Value]) -> (Option<(&'a Value, String)>, Vec<String>) {
+    let mut video = None;
+    let mut photos = Vec::new();
+    for item in items {
+        let url = str_of(item, "url");
+        if url.is_empty() {
             continue;
         }
-        if item_type == "video" || item_type == "gif" {
-            if video_url.is_none() {
-                video_url = Some(item_url.to_string());
-                if let Some(w) = item.get("width").and_then(|v| v.as_u64()) {
-                    info["width"] = Value::from(w);
-                }
-                if let Some(h) = item.get("height").and_then(|v| v.as_u64()) {
-                    info["height"] = Value::from(h);
-                }
-            }
-        } else if item_type == "photo" || item_type == "image" {
-            photo_urls.push(item_url.to_string());
+        match str_of(item, "type") {
+            "video" | "gif" if video.is_none() => video = Some((*item, url.to_string())),
+            "photo" | "image" => photos.push(url.to_string()),
+            _ => {}
         }
     }
-
-    if let Some(v_url) = video_url {
-        let out_path = out_dir.join(format!("{tweet_id}.mp4"));
-        if let Ok(dl_resp) = client
-            .get(&v_url)
-            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-            .send()
-            .await
-        {
-            if dl_resp.status().is_success() {
-                if let Ok(bytes) = dl_resp.bytes().await {
-                    if tokio::fs::write(&out_path, &bytes).await.is_ok() {
-                        return Some((
-                            vec![CobaltItem {
-                                is_video: true,
-                                path: out_path,
-                            }],
-                            info,
-                        ));
-                    }
-                }
-            }
-        }
-    }
-
-    if !photo_urls.is_empty() {
-        let mut downloaded = Vec::new();
-        for (i, p_url) in photo_urls.iter().enumerate() {
-            let out_path = out_dir.join(format!("x_img_{i}.jpg"));
-            if let Ok(resp) = client
-                .get(p_url)
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                .send()
-                .await
-            {
-                if resp.status().is_success() {
-                    if let Ok(bytes) = resp.bytes().await {
-                        if tokio::fs::write(&out_path, &bytes).await.is_ok() {
-                            downloaded.push(CobaltItem {
-                                is_video: false,
-                                path: out_path,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-        if !downloaded.is_empty() {
-            return Some((downloaded, info));
-        }
-    }
-
-    Some((Vec::new(), info))
+    (video, photos)
 }
 
+async fn tweet_vxtwitter(client: &reqwest::Client, tweet_id: &str) -> Option<Tweet> {
+    let data = get_json(client, &format!("https://api.vxtwitter.com/status/{tweet_id}")).await?;
+    let qrt = data.get("qrt");
+    let media: Vec<&Value> = [Some(&data), qrt]
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t.get("media_extended")?.as_array())
+        .flatten()
+        .collect();
+
+    let (user, text) = (str_of(&data, "user_name"), str_of(&data, "text"));
+    let mut info = serde_json::json!({
+        "title": format!("{user} - {text}"),
+        "description": text,
+        "uploader": user,
+        "_qrt": qrt,
+    });
+    let (video, photo_urls) = pick_media(&media);
+    if let Some(size) = video.as_ref().and_then(|(item, _)| item.get("size")) {
+        info["width"] = size.get("width").cloned().unwrap_or(Value::from(0));
+        info["height"] = size.get("height").cloned().unwrap_or(Value::from(0));
+    }
+    Some(Tweet { info, video_url: video.map(|(_, url)| url), photo_urls, has_media: !media.is_empty() })
+}
+
+async fn tweet_fxtwitter(client: &reqwest::Client, tweet_id: &str) -> Option<Tweet> {
+    let data = get_json(client, &format!("https://api.fxtwitter.com/status/{tweet_id}")).await?;
+    let tweet = data.get("tweet").or_else(|| data.get("status"))?;
+    let quote = tweet.get("quote");
+    let media: Vec<&Value> = [Some(tweet), quote]
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t.get("media")?.get("all")?.as_array())
+        .flatten()
+        .collect();
+
+    let author_of = |t: &'_ Value| t.get("author").map(|a| str_of(a, "name").to_string()).unwrap_or_default();
+    let (author, text) = (author_of(tweet), str_of(tweet, "text"));
+    let qrt = quote.map(|q| serde_json::json!({ "text": str_of(q, "text"), "user_name": author_of(q) }));
+    let mut info = serde_json::json!({
+        "title": format!("{author} - {text}"),
+        "description": text,
+        "uploader": author,
+        "_qrt": qrt,
+    });
+    let (video, photo_urls) = pick_media(&media);
+    if let Some((item, _)) = &video {
+        for key in ["width", "height"] {
+            if let Some(n) = item.get(key).and_then(Value::as_u64) {
+                info[key] = Value::from(n);
+            }
+        }
+    }
+    Some(Tweet { info, video_url: video.map(|(_, url)| url), photo_urls, has_media: !media.is_empty() })
+}
+
+async fn save_url(client: &reqwest::Client, url: &str, path: &Path) -> bool {
+    let Ok(resp) = client.get(url).header("User-Agent", DESKTOP_UA).send().await else {
+        return false;
+    };
+    if !resp.status().is_success() {
+        return false;
+    }
+    let Ok(bytes) = resp.bytes().await else {
+        return false;
+    };
+    tokio::fs::write(path, &bytes).await.is_ok()
+}
+
+/// The tweet's video, or else its photos (none for a text-only tweet), with the caption
+/// info and whether the tweet has media. `None` if neither tweet API answered.
 async fn download_x_media(
     client: &reqwest::Client,
     tweet_id: &str,
     out_dir: &Path,
-) -> Option<(Vec<CobaltItem>, Value)> {
-    if let Some(result) = download_x_media_fxtwitter(client, tweet_id, out_dir).await {
-        return Some(result);
+) -> Option<(Vec<CobaltItem>, Value, bool)> {
+    let tweet = match tweet_fxtwitter(client, tweet_id).await {
+        Some(t) => t,
+        None => tweet_vxtwitter(client, tweet_id).await?,
+    };
+
+    if let Some(url) = &tweet.video_url {
+        let path = out_dir.join(format!("{tweet_id}.mp4"));
+        if save_url(client, url, &path).await {
+            return Some((vec![CobaltItem { is_video: true, path }], tweet.info, tweet.has_media));
+        }
     }
-    download_x_media_vxtwitter(client, tweet_id, out_dir).await
+    let mut photos = Vec::new();
+    for (i, url) in tweet.photo_urls.iter().enumerate() {
+        let path = out_dir.join(format!("x_img_{i}.jpg"));
+        if save_url(client, url, &path).await {
+            photos.push(CobaltItem { is_video: false, path });
+        }
+    }
+    Some((photos, tweet.info, tweet.has_media))
 }
 
+/// Instagram without yt-dlp: the media from cobalt or an embed fixer, the caption from
+/// the page's meta tags.
+async fn instagram_fallback(client: &reqwest::Client, url: &str, out_dir: &Path) -> Option<(Vec<CobaltItem>, Value)> {
+    let items = download_instagram_media_cobalt(client, url, out_dir).await?;
+    Some((items, extract_instagram_metadata_googlebot(client, url).await))
+}
+
+/// Download the media behind `url` (found by `detect_social_url` in `msg`) and send it.
 pub async fn social_media_handler(
     bot: Bot,
     msg: Message,
     state: AppState,
+    url: String,
 ) -> ResponseResult<()> {
-    let text = msg
-        .text()
-        .or_else(|| msg.caption())
-        .unwrap_or_default();
-
-    let url = match detect_social_url(text) {
-        Some(u) => u,
-        None => return Ok(()),
-    };
-
     let t0 = Instant::now();
     let platform = platform_of(&url);
 
@@ -632,24 +497,27 @@ pub async fn social_media_handler(
         .reply_parameters(ReplyParameters::new(msg.id))
         .await?;
 
-    let temp_dir = std::env::temp_dir().join(format!("tgsocial_{}", uuid::Uuid::new_v4()));
-    let _ = tokio::fs::create_dir_all(&temp_dir).await;
+    // Deleted, with everything downloaded into it, when this function returns.
+    let temp_dir = match tempfile::Builder::new().prefix("tgsocial_").tempdir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            let text = format!("Could not create a download folder: {e}");
+            safe_edit_message(&bot, msg.chat.id, status_msg.id, &text, None, None).await;
+            return Ok(());
+        }
+    };
+    let temp_dir = temp_dir.path();
 
     let mut downloaded_items: Option<Vec<CobaltItem>> = None;
     let mut media_info: Value = serde_json::json!({});
     let mut download_error: Option<String> = None;
 
     if platform == "X" {
-        let tweet_id_re = Regex::new(r"/status/(\d+)").unwrap();
-        if let Some(caps) = tweet_id_re.captures(&url) {
-            let tweet_id = caps.get(1).map(|m| m.as_str()).unwrap_or_default();
-            if let Some((items, info)) =
-                download_x_media(&state.http_client, tweet_id, &temp_dir).await
+        static TWEET_ID: LazyLock<Regex> = LazyLock::new(|| regex(r"/status/(\d+)"));
+        if let Some(caps) = TWEET_ID.captures(&url) {
+            if let Some((items, info, has_media)) =
+                download_x_media(&state.http_client, &caps[1], temp_dir).await
             {
-                let has_media = info
-                    .get("_has_media")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
                 media_info = info;
                 if !items.is_empty() {
                     downloaded_items = Some(items);
@@ -662,12 +530,8 @@ pub async fn social_media_handler(
     }
 
     if downloaded_items.is_none() && platform == "Instagram" {
-        if let Some(items) =
-            download_instagram_media_cobalt(&state.http_client, &url, &temp_dir).await
-        {
-            let scraped =
-                extract_instagram_metadata_googlebot(&state.http_client, &url).await;
-            media_info = scraped;
+        if let Some((items, info)) = instagram_fallback(&state.http_client, &url, temp_dir).await {
+            media_info = info;
             downloaded_items = Some(items);
         }
     }
@@ -682,12 +546,6 @@ pub async fn social_media_handler(
             None,
         )
         .await;
-
-        let ytdl_cmd = if Path::new("/home/gnsh/web/yted/venv/bin/yt-dlp").exists() {
-            "/home/gnsh/web/yted/venv/bin/yt-dlp"
-        } else {
-            "yt-dlp"
-        };
 
         let outtmpl = temp_dir.join("%(id)s.%(ext)s");
         let mut ytdl_args = vec![
@@ -717,7 +575,7 @@ pub async fn social_media_handler(
         }
         ytdl_args.push(&url);
 
-        let output = Command::new(ytdl_cmd)
+        let output = Command::new("yt-dlp")
             .args(&ytdl_args)
             .output()
             .await;
@@ -729,7 +587,7 @@ pub async fn social_media_handler(
                 }
 
                 let mut items = Vec::new();
-                if let Ok(mut entries) = tokio::fs::read_dir(&temp_dir).await {
+                if let Ok(mut entries) = tokio::fs::read_dir(temp_dir).await {
                     while let Ok(Some(entry)) = entries.next_entry().await {
                         let path = entry.path();
                         if path.is_file() {
@@ -761,12 +619,8 @@ pub async fn social_media_handler(
                         .to_string(),
                 );
                 if platform == "Instagram" {
-                    if let Some(items) =
-                        download_instagram_media_cobalt(&state.http_client, &url, &temp_dir).await
-                    {
-                        let scraped =
-                            extract_instagram_metadata_googlebot(&state.http_client, &url).await;
-                        media_info = scraped;
+                    if let Some((items, info)) = instagram_fallback(&state.http_client, &url, temp_dir).await {
+                        media_info = info;
                         downloaded_items = Some(items);
                     }
                 }
@@ -775,7 +629,7 @@ pub async fn social_media_handler(
         }
     }
 
-    let caption = build_caption(&media_info, platform, Some(&url), 900);
+    let caption = build_caption(&media_info, platform, &url);
 
     let items = match downloaded_items {
         Some(it) => it,
@@ -792,7 +646,6 @@ pub async fn social_media_handler(
                 None,
             )
             .await;
-            let _ = tokio::fs::remove_dir_all(&temp_dir).await;
             return Ok(());
         }
     };
@@ -804,7 +657,6 @@ pub async fn social_media_handler(
             .reply_parameters(ReplyParameters::new(msg.id))
             .link_preview_options(no_preview())
             .await?;
-        let _ = tokio::fs::remove_dir_all(&temp_dir).await;
         return Ok(());
     }
 
@@ -839,9 +691,9 @@ pub async fn social_media_handler(
             .to_string();
 
         let text = format!(
-            "File is {} MB (> {} MB limit).\nUploading to Google Drive...",
-            total_size / (1024 * 1024),
-            upload_limit / (1024 * 1024)
+            "File is {} (> {} limit).\nUploading to Google Drive...",
+            fmt_bytes(total_size),
+            fmt_bytes(upload_limit)
         );
         safe_edit_message(&bot, msg.chat.id, status_msg.id, &text, None, None).await;
 
@@ -856,9 +708,9 @@ pub async fn social_media_handler(
             let _ = bot.delete_message(msg.chat.id, status_msg.id).await;
 
             let resp_text = format!(
-                "✅ Download Complete (GDrive Mirror)!\n\nFile: <code>{}</code>\nSize: {} MB\nTime Taken: {}\n\n{caption}",
+                "✅ Download Complete (GDrive Mirror)!\n\nFile: <code>{}</code>\nSize: {}\nTime Taken: {}\n\n{caption}",
                 escape_html(&filename),
-                total_size / (1024 * 1024),
+                fmt_bytes(total_size),
                 fmt_eta(elapsed)
             );
 
@@ -868,7 +720,6 @@ pub async fn social_media_handler(
                 .reply_parameters(ReplyParameters::new(msg.id))
                 .await?;
         }
-        let _ = tokio::fs::remove_dir_all(&temp_dir).await;
         return Ok(());
     }
 
@@ -934,6 +785,5 @@ pub async fn social_media_handler(
         }
     }
 
-    let _ = tokio::fs::remove_dir_all(&temp_dir).await;
     Ok(())
 }

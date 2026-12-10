@@ -53,8 +53,8 @@ pub async fn handle_message(bot: Bot, msg: Message, state: AppState) -> Response
         return Ok(());
     }
 
-    if social::detect_social_url(full_text).is_some() {
-        social::social_media_handler(bot, msg, state).await?;
+    if let Some(url) = social::detect_social_url(full_text) {
+        social::social_media_handler(bot, msg, state, url).await?;
     }
 
     Ok(())
