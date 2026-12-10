@@ -9,6 +9,8 @@
 //! the older builds of that region one button away. Callback data (64 bytes at most):
 //! `oos:B`, `oos:b:<brand>:<page>`, `oos:d:<device>`, `oos:r:<device>:<region>`,
 //! `oos:h:<device>:<region>`, `oos:v:<release id>`.
+//!
+//! Menus reply to the `/oos` message, and only its sender can press their buttons.
 
 use crate::state::AppState;
 use crate::utils::{escape_html, fmt_bytes, InTopic};
@@ -20,7 +22,7 @@ use std::time::{Duration, Instant};
 use teloxide::prelude::*;
 use teloxide::types::{
     CallbackQuery, ChatId, InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions, Message,
-    MessageId, ParseMode,
+    MessageId, ParseMode, ReplyParameters,
 };
 
 const DEFAULT_CATALOG: &str = "https://roms.danielspringer.at/api/ota.php";
@@ -492,11 +494,38 @@ async fn show(bot: &Bot, chat_id: ChatId, message_id: MessageId, text: String, k
     let _ = req.await;
 }
 
+/// Who ran the `/oos` that a menu answers: menus are sent as replies to the command.
+/// `None` (anyone may press) for menus whose command was deleted, menus that predate
+/// this check, and commands sent by anonymous admins or as a channel, whose real sender
+/// Telegram hides.
+fn menu_owner(menu: &Message) -> Option<UserId> {
+    let cmd = menu.reply_to_message()?;
+    // Parse the command the way `handlers::handle_message` does.
+    let text = cmd.text().or_else(|| cmd.caption())?.trim();
+    let name = text.split_whitespace().next()?.strip_prefix('/')?.split('@').next()?;
+    if name != "oos" || cmd.sender_chat.is_some() {
+        return None;
+    }
+    cmd.from.as_ref().map(|u| u.id)
+}
+
 pub async fn oos_callback(bot: &Bot, q: &CallbackQuery, state: &AppState) -> ResponseResult<()> {
-    let _ = bot.answer_callback_query(q.id.clone()).await;
     let Some(message) = &q.message else {
+        let _ = bot.answer_callback_query(q.id.clone()).await;
         return Ok(());
     };
+    // Only the person who ran /oos may use its buttons.
+    if let Some(owner) = message.regular_message().and_then(menu_owner) {
+        if owner != q.from.id {
+            let _ = bot
+                .answer_callback_query(q.id.clone())
+                .text("Only the person who ran /oos can use these buttons. Run /oos yourself.")
+                .show_alert(true)
+                .await;
+            return Ok(());
+        }
+    }
+    let _ = bot.answer_callback_query(q.id.clone()).await;
     let chat_id = message.chat().id;
     let message_id = message.id();
 
@@ -616,13 +645,18 @@ pub async fn oos_cmd(bot: &Bot, msg: &Message, args: &[String], state: &AppState
         let (text, kb) = brand_menu(&catalog);
         bot.send_message(msg.chat.id, format!("{text}{USAGE_HINT}"))
             .in_topic(msg)
+            .reply_parameters(ReplyParameters::new(msg.id).allow_sending_without_reply())
             .parse_mode(ParseMode::Html)
             .reply_markup(kb)
             .await?;
         return Ok(());
     }
 
-    let status = bot.send_message(msg.chat.id, "Looking up OTA...").in_topic(msg).await?;
+    let status = bot
+        .send_message(msg.chat.id, "Looking up OTA...")
+        .in_topic(msg)
+        .reply_parameters(ReplyParameters::new(msg.id).allow_sending_without_reply())
+        .await?;
     let edit = |text: String, kb: Option<InlineKeyboardMarkup>| show(bot, msg.chat.id, status.id, text, kb);
 
     // The last word may be a region code.
