@@ -11,7 +11,7 @@ Rust (teloxide 0.17, tokio) that runs in Docker on the owner's home server. See
 | `src/main.rs` | Startup: config, Bot API choice (local vs cloud), command list, dispatcher, SIGTERM shutdown |
 | `src/config.rs` | `Config`: `credentials.json` values, falling back to env vars; detects the local Bot API at `localhost:8081` |
 | `src/state.rs` | `AppState` (config, mirror task map, queue, shared `reqwest` client) and `MirrorTask` |
-| `src/utils.rs` | Shared helpers: `escape_html`, `fmt_bytes`/`fmt_speed`/`fmt_eta`, `safe_edit_message`, `zip_path`, `InTopic` |
+| `src/utils.rs` | Shared helpers: `escape_html`, `fmt_bytes`/`fmt_speed`/`fmt_eta`, `parse_command`/`command_sender`, `no_preview`, `safe_edit_message`/`send_edit`, `attachment`/`download_telegram_file`, `zip_path`, `InTopic` |
 | `src/handlers/mod.rs` | Routes `/commands` and callback queries (by data prefix) to handlers |
 | `src/handlers/*.rs` | One file per feature (table below) |
 | `Dockerfile`, `docker-compose.yml` | The only way the bot is built and run in production |
@@ -32,17 +32,20 @@ Rust (teloxide 0.17, tokio) that runs in Docker on the owner's home server. See
 
 New commands need three edits: a `match` arm in `handlers/mod.rs`, a `BotCommand` in
 `main.rs`, and a line in `help.rs`. New callback buttons need a unique data prefix
-routed in `handle_callback_query`.
+routed in `handle_callback_query`. A menu sent as a reply to its command (see `/oos`)
+can only be pressed by the person who sent the command: the router checks this with
+`utils::command_sender` before any callback handler runs.
 
 ## Conventions
 
 - **Replies in forum topics:** chain `.in_topic(msg)` (trait `utils::InTopic`) on every
   `send_message`/`send_*` that answers a message, or the reply lands in the wrong topic.
 - **Formatting:** use `ParseMode::Html` and pass every dynamic string through
-  `escape_html`. Disable link previews with `LinkPreviewOptions { is_disabled: true, .. }`
+  `escape_html`. Disable link previews with `.link_preview_options(utils::no_preview())`
   when a message contains download links.
 - **Editing status messages:** use `utils::safe_edit_message`, which ignores Telegram's
-  "message is not modified" error. Editing text without `reply_markup` removes the
+  "message is not modified" error. For edits that need other options (link previews),
+  build the request and pass it to `utils::send_edit`, which does the same. Editing text without `reply_markup` removes the
   inline keyboard, so pass the keyboard again to keep buttons.
 - **Callback data** is limited to 64 bytes; Telegram rejects the whole keyboard if any
   button exceeds it. Use short prefixes and IDs, not long names.
