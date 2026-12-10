@@ -36,7 +36,7 @@ pub async fn handle_message(bot: Bot, msg: Message, state: AppState) -> Response
             "mirror" => {
                 mirror::mirror_cmd(&bot, &msg, &args, &state).await?;
             }
-            "oos" => {
+            "cos" => {
                 oos::oos_cmd(&bot, &msg, &args, &state).await?;
             }
             "tdl" => {

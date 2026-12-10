@@ -1,16 +1,16 @@
-//! `/oos` — look up OnePlus/OPPO/realme OTA packages and resolve their download links.
+//! `/cos` — look up OnePlus/OPPO/realme OTA packages and resolve their download links.
 //!
 //! Builds come from Daniel Springer's public OTA catalog (override with
 //! `OTA_CATALOG_URL`). The catalog stores unresolved links, so resolving is done here:
 //! OPLUS `downloadCheck` links redirect to a signed CDN URL. Other brands in the catalog
 //! (Xiaomi, Redmi, POCO) are left out.
 //!
-//! `/oos` with no arguments opens a menu: brand → device → region → newest build, with
+//! `/cos` with no arguments opens a menu: brand → device → region → newest build, with
 //! the older builds of that region one button away. Callback data (64 bytes at most):
 //! `oos:B`, `oos:b:<brand>:<page>`, `oos:d:<device>`, `oos:r:<device>:<region>`,
 //! `oos:h:<device>:<region>`, `oos:v:<release id>`.
 //!
-//! Menus reply to the `/oos` message, so only its sender can press their buttons
+//! Menus reply to the `/cos` message, so only its sender can press their buttons
 //! (checked in `handlers::handle_callback_query`).
 
 use crate::state::AppState;
@@ -526,7 +526,7 @@ pub async fn oos_callback(bot: &Bot, q: &CallbackQuery, state: &AppState) -> Res
                 split_last(rest).and_then(|(d, r)| latest(&catalog, &d, &r))
             };
             let Some(release) = release else {
-                let text = "That build is no longer in the catalog; run /oos again.".to_string();
+                let text = "That build is no longer in the catalog; run /cos again.".to_string();
                 show(bot, chat_id, message_id, text, None).await;
                 return Ok(());
             };
@@ -548,8 +548,8 @@ pub async fn oos_callback(bot: &Bot, q: &CallbackQuery, state: &AppState) -> Res
 
 // ── Command ──────────────────────────────────────────────────────────────────
 
-const USAGE_HINT: &str = "\n\n<i>Or type</i> <code>/oos &lt;device&gt; [region]</code>, e.g. \
-<code>/oos 13 IN</code>, or <code>/oos &lt;link&gt;</code> to resolve an OTA link.";
+const USAGE_HINT: &str = "\n\n<i>Or type</i> <code>/cos &lt;device&gt; [region]</code>, e.g. \
+<code>/cos 13 IN</code>, or <code>/cos &lt;link&gt;</code> to resolve an OTA link.";
 
 pub async fn oos_cmd(bot: &Bot, msg: &Message, args: &[String], state: &AppState) -> ResponseResult<()> {
     // A link to resolve, given as an argument or in the replied-to message.

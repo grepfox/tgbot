@@ -55,7 +55,7 @@ pub fn text_of(msg: &Message) -> &str {
 }
 
 /// The command name and arguments, if `text` is a bot command:
-/// `/oos@my_bot 13 IN` gives `("oos", ["13", "IN"])`.
+/// `/cos@my_bot 13 IN` gives `("cos", ["13", "IN"])`.
 pub fn parse_command(text: &str) -> Option<(&str, std::str::SplitWhitespace<'_>)> {
     let mut parts = text.split_whitespace();
     let name = parts.next()?.strip_prefix('/')?.split('@').next()?;

@@ -24,7 +24,7 @@ Rust (teloxide 0.17, tokio) that runs in Docker on the owner's home server. See
 | `/paste` | `paste.rs` | Posts to `paste.grepfox.online` |
 | `/source_tracker` | `tracker.rs` | GitHub commit search for LineageOS and YAAP; callbacks `track_*` |
 | `/mirror` | `mirror.rs` | URL, Google Drive or Telegram file → Google Drive via aria2c and rclone; callbacks `cancel_*` |
-| `/oos` | `oos.rs` | OnePlus/OPPO/realme OTA lookup and link resolving; callbacks `oos:*` |
+| `/cos` | `oos.rs` | OnePlus/OPPO/realme OTA lookup and link resolving; callbacks `oos:*` |
 | `/tdl` | `tdl.rs` | Per-user to-do list stored in `tdl_data.json` |
 | `/nowplaying` | `nowplaying.rs` | Owner only (`OWNER_USERNAME`); Last.fm |
 | `/neofetch` | `neofetch.rs` | Runs the host's `fastfetch` through `chroot /host` |
@@ -32,7 +32,7 @@ Rust (teloxide 0.17, tokio) that runs in Docker on the owner's home server. See
 
 New commands need three edits: a `match` arm in `handlers/mod.rs`, a `BotCommand` in
 `main.rs`, and a line in `help.rs`. New callback buttons need a unique data prefix
-routed in `handle_callback_query`. A menu sent as a reply to its command (see `/oos`)
+routed in `handle_callback_query`. A menu sent as a reply to its command (see `/cos`)
 can only be pressed by the person who sent the command: the router checks this with
 `utils::command_sender` before any callback handler runs.
 
@@ -81,7 +81,7 @@ Pitfalls learned the hard way:
 - Tasks are in memory only. Restarting the bot loses running and queued mirrors and
   leaves their `downloads/<task_id>/` folders behind.
 
-## `/oos` (`oos.rs`)
+## `/cos` (`oos.rs`)
 
 Builds come from Daniel Springer's public catalog
 (`https://roms.danielspringer.at/api/ota.php`, override with `OTA_CATALOG_URL`), cached
