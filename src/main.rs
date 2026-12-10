@@ -15,20 +15,17 @@ async fn main() {
     let config = Config::load().await;
 
     let (tx, rx) = mpsc::channel::<String>(100);
-    let state = AppState::new(config.clone(), tx);
-
-    let bot = if config.is_local_api {
-        if let Some(ref local_url) = config.local_bot_api_url {
+    let bot = match &config.local_bot_api_url {
+        Some(local_url) => {
             println!("[System] Using LOCAL Telegram Bot API server at {local_url}");
             Bot::new(&config.tg_token).set_api_url(Url::parse(local_url).unwrap())
-        } else {
+        }
+        None => {
             println!("[System] Using public Telegram Bot API server");
             Bot::new(&config.tg_token)
         }
-    } else {
-        println!("[System] Using public Telegram Bot API server");
-        Bot::new(&config.tg_token)
     };
+    let state = AppState::new(config, tx);
 
     let commands = vec![
         BotCommand::new("status", "Check if bot is up"),

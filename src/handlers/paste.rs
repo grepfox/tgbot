@@ -73,7 +73,7 @@ pub async fn download_telegram_file(
         .map_err(|e| e.to_string())?;
     let file_path = tg_file.path;
 
-    if state.config.is_local_api {
+    if state.config.is_local_api() {
         let mut container_file_path = file_path.clone();
         if let Some(idx) = file_path.find("/var/lib/telegram-bot-api/") {
             container_file_path = file_path[idx..].to_string();

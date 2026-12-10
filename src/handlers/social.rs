@@ -810,7 +810,7 @@ pub async fn social_media_handler(
         .edit_message_text(msg.chat.id, status_msg.id, "Uploading to Telegram...")
         .await;
 
-    let upload_limit = if state.config.is_local_api {
+    let upload_limit = if state.config.is_local_api() {
         2000 * 1024 * 1024
     } else {
         50 * 1024 * 1024
