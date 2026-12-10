@@ -77,19 +77,16 @@ fn catalog_url() -> String {
 
 // ── Link resolving ───────────────────────────────────────────────────────────
 
-fn is_oplus_gateway_url(url: &str) -> bool {
-    url.contains("/downloadCheck?")
-}
-
-/// Whether the link has to be resolved before it can be downloaded.
+/// Whether the link has to be resolved before it can be downloaded: OPLUS gateway
+/// (`downloadCheck`) links.
 pub fn needs_resolving(url: &str) -> bool {
-    is_oplus_gateway_url(url)
+    url.contains("/downloadCheck?")
 }
 
 /// Turn a catalog link into a direct download link. Links that are already direct are
 /// returned unchanged.
 pub async fn resolve_ota_url(url: &str) -> Result<String, String> {
-    if is_oplus_gateway_url(url) {
+    if needs_resolving(url) {
         resolve_oplus(url).await
     } else {
         Ok(url.to_string())

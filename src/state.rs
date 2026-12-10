@@ -1,17 +1,24 @@
 use crate::config::Config;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use teloxide::types::{ChatId, MessageId};
-use tokio::sync::{mpsc, Mutex, RwLock};
+use tokio::sync::{mpsc, RwLock};
+
+/// What a mirror task downloads.
+#[derive(Clone)]
+pub enum MirrorSource {
+    /// A link: direct download, magnet, Google Drive file or folder, or an OTA link.
+    Url(String),
+    /// A file sent to the bot.
+    Telegram { file_id: String },
+}
 
 #[derive(Clone)]
-#[allow(dead_code)]
 pub struct MirrorTask {
     pub task_id: String,
-    pub url: Option<String>,
-    pub tg_file_id: Option<String>,
+    pub source: MirrorSource,
     pub filename: String,
     pub file_size: u64,
     pub do_zip: bool,
@@ -21,9 +28,14 @@ pub struct MirrorTask {
     pub status_msg_id: MessageId,
     pub cancelled: Arc<AtomicBool>,
     pub start_time: Instant,
-    pub pid: Arc<Mutex<Option<u32>>>,
-    pub action_text: String,
-    pub file_label: String,
+    /// The running aria2c/rclone process, so Cancel can kill it; 0 when none.
+    pub pid: Arc<AtomicU32>,
+}
+
+impl MirrorTask {
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
 }
 
 #[derive(Clone)]

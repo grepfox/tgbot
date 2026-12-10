@@ -57,10 +57,13 @@ routed in `handle_callback_query`.
 
 `/mirror` creates a `MirrorTask` in `state.tasks` and queues its ID. Four workers
 (`MAX_WORKERS`) run `process_mirror`, which downloads into `downloads/<task_id>/` with
-aria2c (or rclone for Drive sources), optionally zips, uploads with
-`run_and_parse_rclone` to `drive:tgbot/`, then `generate_link_and_finish` edits the
-status message with Drive links. The task folder is deleted at the end. Progress
-messages are edited at most every ~4 s. Cancel kills the PID stored in `task.pid`.
+aria2c (or rclone for Drive sources), then hands the result to `upload_and_finish`:
+optional zip, upload with `run_rclone` to `drive:tgbot/` (`DRIVE_DIR`, `DRIVE_FLAGS`),
+then `generate_link_and_finish` edits the status message with Drive links
+(`drive_link_keyboard`, also used by `social.rs`). The worker deletes the task folder
+when `process_mirror` returns, whatever the outcome. aria2c and rclone both run
+through `run_with_progress`, which edits the progress message at most every ~4 s and
+stores the PID in `task.pid` so Cancel can kill it.
 
 Pitfalls learned the hard way:
 

@@ -1,3 +1,4 @@
+use crate::handlers::mirror::{drive_link_keyboard, DRIVE_DIR, DRIVE_FLAGS};
 use crate::state::AppState;
 use crate::utils::{escape_html, fmt_eta, no_preview, safe_edit_message};
 use regex::Regex;
@@ -7,7 +8,7 @@ use std::time::Instant;
 use crate::utils::InTopic;
 use teloxide::prelude::*;
 use teloxide::types::{
-    InlineKeyboardButton, InlineKeyboardMarkup, InputFile, InputMedia, InputMediaPhoto,
+    InputFile, InputMedia, InputMediaPhoto,
     InputMediaVideo, Message, ParseMode, ReplyParameters,
 };
 use tokio::process::Command;
@@ -845,49 +846,18 @@ pub async fn social_media_handler(
         safe_edit_message(&bot, msg.chat.id, status_msg.id, &text, None, None).await;
 
         let _ = Command::new("rclone")
-            .args([
-                "copy",
-                item.path.to_str().unwrap_or("."),
-                "drive:tgbot/",
-                "--drive-chunk-size",
-                "64M",
-            ])
+            .args(["copy", item.path.to_str().unwrap_or("."), DRIVE_DIR])
+            .args(DRIVE_FLAGS)
             .output()
             .await;
 
-        let link_out = Command::new("rclone")
-            .args(["link", &format!("drive:tgbot/{filename}")])
-            .output()
-            .await;
-
-        let rclone_url = match link_out {
-            Ok(o) => String::from_utf8_lossy(&o.stdout).trim().to_string(),
-            Err(_) => String::new(),
-        };
-
-        if !rclone_url.is_empty() {
-            let mut dl_url = rclone_url.clone();
-            if rclone_url.contains("/file/d/") {
-                if let Some(part) = rclone_url.split("/d/").nth(1) {
-                    if let Some(fid) = part.split('/').next() {
-                        dl_url = format!("https://drive.google.com/uc?export=download&id={fid}");
-                    }
-                }
-            }
-
-            let view_url_parsed = Url::parse(&rclone_url).unwrap_or_else(|_| Url::parse("https://drive.google.com").unwrap());
-            let dl_url_parsed = Url::parse(&dl_url).unwrap_or_else(|_| Url::parse("https://drive.google.com").unwrap());
-
-            let keyboard = InlineKeyboardMarkup::new(vec![vec![
-                InlineKeyboardButton::url("👁 View File", view_url_parsed),
-                InlineKeyboardButton::url("⬇️ Download File", dl_url_parsed),
-            ]]);
-
+        if let Some(keyboard) = drive_link_keyboard(&filename).await {
             let elapsed = t0.elapsed().as_secs();
             let _ = bot.delete_message(msg.chat.id, status_msg.id).await;
 
             let resp_text = format!(
-                "✅ Download Complete (GDrive Mirror)!\n\nFile: `{filename}`\nSize: {} MB\nTime Taken: {}\n\n{caption}",
+                "✅ Download Complete (GDrive Mirror)!\n\nFile: <code>{}</code>\nSize: {} MB\nTime Taken: {}\n\n{caption}",
+                escape_html(&filename),
                 total_size / (1024 * 1024),
                 fmt_eta(elapsed)
             );
