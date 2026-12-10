@@ -1,5 +1,8 @@
 use crate::state::{AppState, MirrorTask};
-use crate::utils::{escape_html, fmt_bytes, fmt_eta, fmt_speed, safe_edit_message, zip_path};
+use crate::utils::{
+    attachment, download_telegram_file, escape_html, fmt_bytes, fmt_eta, fmt_speed, safe_edit_message,
+    zip_path,
+};
 use regex::Regex;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -101,33 +104,9 @@ pub async fn mirror_cmd(
 ) -> ResponseResult<()> {
     let target_msg = msg.reply_to_message().unwrap_or(msg);
 
-    let mut tg_file_id: Option<String> = None;
-    let mut filename = "Unknown".to_string();
-    let mut file_size: u64 = 0;
-
-    if let Some(doc) = target_msg.document() {
-        tg_file_id = Some(doc.file.id.to_string());
-        filename = doc.file_name.clone().unwrap_or_else(|| "Unknown".to_string());
-        file_size = doc.file.size as u64;
-    } else if let Some(video) = target_msg.video() {
-        tg_file_id = Some(video.file.id.to_string());
-        filename = video.file_name.clone().unwrap_or_else(|| {
-            format!("video_{}.mp4", &video.file.id.0[..6.min(video.file.id.0.len())])
-        });
-        file_size = video.file.size as u64;
-    } else if let Some(audio) = target_msg.audio() {
-        tg_file_id = Some(audio.file.id.to_string());
-        filename = audio.file_name.clone().unwrap_or_else(|| {
-            format!("audio_{}.mp3", &audio.file.id.0[..6.min(audio.file.id.0.len())])
-        });
-        file_size = audio.file.size as u64;
-    } else if let Some(photos) = target_msg.photo() {
-        if let Some(photo) = photos.last() {
-            tg_file_id = Some(photo.file.id.to_string());
-            filename = format!("photo_{}.jpg", &photo.file.id.0[..6.min(photo.file.id.0.len())]);
-            file_size = photo.file.size as u64;
-        }
-    }
+    let file = attachment(target_msg, "Unknown");
+    let tg_file_id = file.as_ref().map(|f| f.file_id.clone());
+    let (filename, file_size) = file.map_or(("Unknown".to_string(), 0), |f| (f.name, f.size));
 
     let caption = msg.caption().unwrap_or_default();
     let do_zip = args.iter().any(|a| a == "-z") || caption.contains("-z");
@@ -602,24 +581,9 @@ pub async fn process_mirror(bot: &Bot, state: &AppState, task_id: &str) -> Resul
         tokio::fs::create_dir_all(&dl_dir).await.map_err(|e| e.to_string())?;
         let local_path = dl_dir.join(&task.filename);
 
-        let dl_res = crate::handlers::paste::download_telegram_file(
-            bot,
-            state,
-            tg_file_id,
-            &task.filename,
-        )
-        .await;
-
-        match dl_res {
-            Ok(src_path) => {
-                if src_path != local_path {
-                    let _ = tokio::fs::rename(&src_path, &local_path).await;
-                }
-            }
-            Err(e) => {
-                let _ = tokio::fs::remove_dir_all(&dl_dir).await;
-                return Err(format!("Telegram file transfer failed: {e}"));
-            }
+        if let Err(e) = download_telegram_file(bot, state, tg_file_id, &local_path).await {
+            let _ = tokio::fs::remove_dir_all(&dl_dir).await;
+            return Err(format!("Telegram file transfer failed: {e}"));
         }
 
         if task.cancelled.load(Ordering::SeqCst) {

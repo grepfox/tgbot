@@ -1,8 +1,12 @@
+use crate::state::AppState;
 use std::fs::File;
 use std::future::IntoFuture;
 use std::path::{Path, PathBuf};
+use teloxide::net::Download;
 use teloxide::prelude::*;
-use teloxide::types::{ChatId, InlineKeyboardMarkup, LinkPreviewOptions, MessageId, ParseMode, UserId};
+use teloxide::types::{
+    ChatId, FileId, InlineKeyboardMarkup, LinkPreviewOptions, MessageId, ParseMode, UserId,
+};
 use teloxide::{ApiError, RequestError};
 use walkdir::WalkDir;
 use zip::write::SimpleFileOptions;
@@ -106,6 +110,79 @@ pub async fn safe_edit_message(
         req = req.parse_mode(pm);
     }
     send_edit(req).await;
+}
+
+/// A file attached to a message.
+pub struct Attachment {
+    pub file_id: String,
+    pub name: String,
+    pub size: u64,
+}
+
+/// The document, video, audio or (largest) photo in `msg`. Files without a name are
+/// named after their type and id; documents get `doc_default`.
+pub fn attachment(msg: &Message, doc_default: &str) -> Option<Attachment> {
+    let short = |id: &FileId| id.0.chars().take(6).collect::<String>();
+    let (file, name) = if let Some(doc) = msg.document() {
+        (&doc.file, doc.file_name.clone().unwrap_or_else(|| doc_default.to_string()))
+    } else if let Some(video) = msg.video() {
+        let name = video.file_name.clone();
+        (&video.file, name.unwrap_or_else(|| format!("video_{}.mp4", short(&video.file.id))))
+    } else if let Some(audio) = msg.audio() {
+        let name = audio.file_name.clone();
+        (&audio.file, name.unwrap_or_else(|| format!("audio_{}.mp3", short(&audio.file.id))))
+    } else {
+        let photo = msg.photo()?.last()?;
+        (&photo.file, format!("photo_{}.jpg", short(&photo.file.id)))
+    };
+    Some(Attachment { file_id: file.id.to_string(), name, size: file.size as u64 })
+}
+
+/// Download a Telegram file to `dest`. With the local Bot API server the file is
+/// already on disk inside its container, so it is copied out with `docker cp`.
+pub async fn download_telegram_file(
+    bot: &Bot,
+    state: &AppState,
+    file_id: &str,
+    dest: &Path,
+) -> Result<(), String> {
+    let file_path = bot
+        .get_file(FileId(file_id.to_string()))
+        .await
+        .map_err(|e| e.to_string())?
+        .path;
+
+    if !state.config.is_local_api() {
+        let mut out = tokio::fs::File::create(dest).await.map_err(|e| e.to_string())?;
+        return bot.download_file(&file_path, &mut out).await.map_err(|e| e.to_string());
+    }
+
+    const DATA_DIR: &str = "/var/lib/telegram-bot-api";
+    let container_path = if let Some(idx) = file_path.find(DATA_DIR) {
+        file_path[idx..].to_string()
+    } else if file_path.starts_with('/') {
+        file_path
+    } else {
+        let token = &state.config.tg_token;
+        let prefix = format!("bot{token}/");
+        let rel = file_path.find(&prefix).map_or(&file_path[..], |idx| &file_path[idx + prefix.len()..]);
+        format!("{DATA_DIR}/{token}/{rel}")
+    };
+
+    if Path::new(&container_path).exists() {
+        tokio::fs::copy(&container_path, dest).await.map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    let output = tokio::process::Command::new("docker")
+        .args(["cp", &format!("telegram-bot-api:{container_path}")])
+        .arg(dest)
+        .output()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(format!("docker cp failed: {}", String::from_utf8_lossy(&output.stderr)));
+    }
+    Ok(())
 }
 
 /// Zip a file or folder next to it as `zip_name`. Blocking: run it with
