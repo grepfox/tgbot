@@ -3,102 +3,88 @@ use regex::Regex;
 use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::sync::LazyLock;
 use crate::utils::InTopic;
 use teloxide::prelude::*;
 use teloxide::types::{Message, ParseMode};
 use tokio::process::Command;
 
-pub fn clean_neofetch_ansi(raw_bytes: &[u8]) -> String {
-    let text = String::from_utf8_lossy(raw_bytes);
-    let mut grid: HashMap<(i32, i32), char> = HashMap::new();
-    let mut x: i32 = 0;
-    let mut y: i32 = 0;
-    let mut max_x: i32 = 0;
-    let mut max_y: i32 = 0;
+/// A character grid that text and ANSI cursor movements are written into, the way a
+/// terminal would show them.
+#[derive(Default)]
+struct Screen {
+    grid: HashMap<(i32, i32), char>,
+    x: i32,
+    y: i32,
+    max_x: i32,
+    max_y: i32,
+}
 
-    let ansi_re = Regex::new(r"\x1b\[([?0-9;]*)([a-zA-Z])").unwrap();
-    let mut last_idx = 0;
-
-    for mat in ansi_re.find_iter(&text) {
-        let normal_text = &text[last_idx..mat.start()];
-        for ch in normal_text.chars() {
-            if ch == '\n' {
-                y += 1;
-                x = 0;
-            } else if ch == '\r' {
-                x = 0;
-            } else {
-                grid.insert((x, y), ch);
-                x += 1;
-                max_x = max_x.max(x);
-                max_y = max_y.max(y);
+impl Screen {
+    fn write(&mut self, text: &str) {
+        for ch in text.chars() {
+            match ch {
+                '\n' => {
+                    self.y += 1;
+                    self.x = 0;
+                }
+                '\r' => self.x = 0,
+                _ => {
+                    self.grid.insert((self.x, self.y), ch);
+                    self.x += 1;
+                    self.max_x = self.max_x.max(self.x);
+                    self.max_y = self.max_y.max(self.y);
+                }
             }
         }
+    }
 
-        let caps = ansi_re.captures(mat.as_str()).unwrap();
-        let args_str = caps.get(1).map(|m| m.as_str()).unwrap_or_default();
-        let cmd = caps.get(2).map(|m| m.as_str()).unwrap_or_default();
-        last_idx = mat.end();
-
-        let clean_args = args_str.trim_start_matches('?');
-        let args: Vec<i32> = clean_args
-            .split(';')
-            .filter_map(|v| v.parse::<i32>().ok())
-            .collect();
-
+    /// Cursor up, down, forward or back (`A`/`B`/`C`/`D`) by `n`; other commands are ignored.
+    fn move_cursor(&mut self, cmd: &str, n: i32) {
         match cmd {
-            "A" => {
-                let val = *args.first().unwrap_or(&1);
-                y = 0.max(y - val);
-            }
+            "A" => self.y = 0.max(self.y - n),
             "B" => {
-                let val = *args.first().unwrap_or(&1);
-                y += val;
-                max_y = max_y.max(y);
+                self.y += n;
+                self.max_y = self.max_y.max(self.y);
             }
             "C" => {
-                let val = *args.first().unwrap_or(&1);
-                x += val;
-                max_x = max_x.max(x);
+                self.x += n;
+                self.max_x = self.max_x.max(self.x);
             }
-            "D" => {
-                let val = *args.first().unwrap_or(&1);
-                x = 0.max(x - val);
-            }
+            "D" => self.x = 0.max(self.x - n),
             _ => {}
         }
     }
 
-    let remaining_text = &text[last_idx..];
-    for ch in remaining_text.chars() {
-        if ch == '\n' {
-            y += 1;
-            x = 0;
-        } else if ch == '\r' {
-            x = 0;
-        } else {
-            grid.insert((x, y), ch);
-            x += 1;
-            max_x = max_x.max(x);
-            max_y = max_y.max(y);
+    fn render(&self) -> String {
+        let mut lines: Vec<String> = (0..=self.max_y)
+            .map(|y| {
+                let line: String = (0..=self.max_x).map(|x| *self.grid.get(&(x, y)).unwrap_or(&' ')).collect();
+                line.trim_end().to_string()
+            })
+            .collect();
+        while lines.last().is_some_and(|l| l.is_empty()) {
+            lines.pop();
         }
+        lines.join("\n")
     }
+}
 
-    let mut lines = Vec::new();
-    for cur_y in 0..=max_y {
-        let mut line_chars = Vec::new();
-        for cur_x in 0..=max_x {
-            line_chars.push(*grid.get(&(cur_x, cur_y)).unwrap_or(&' '));
-        }
-        let line_str: String = line_chars.into_iter().collect();
-        lines.push(line_str.trim_end().to_string());
+pub fn clean_neofetch_ansi(raw_bytes: &[u8]) -> String {
+    static ANSI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[([?0-9;]*)([a-zA-Z])").unwrap());
+    let text = String::from_utf8_lossy(raw_bytes);
+    let mut screen = Screen::default();
+    let mut last_idx = 0;
+
+    for caps in ANSI.captures_iter(&text) {
+        let whole = caps.get(0).unwrap();
+        screen.write(&text[last_idx..whole.start()]);
+        last_idx = whole.end();
+        let n = caps[1].trim_start_matches('?').split(';').find_map(|v| v.parse().ok()).unwrap_or(1);
+        screen.move_cursor(&caps[2], n);
     }
-
-    while lines.last().map(|s| s.is_empty()).unwrap_or(false) {
-        lines.pop();
-    }
-
-    lines.join("\n")
+    screen.write(&text[last_idx..]);
+    screen.render()
 }
 
 async fn run_command(mut cmd: Command) -> Result<Vec<u8>, String> {
@@ -136,23 +122,15 @@ async fn run_host_fastfetch() -> Result<Vec<u8>, String> {
     let meta = std::fs::metadata(&home_in_root)
         .map_err(|e| format!("cannot read {host_home}: {e}"))?;
 
-    if !root.join("usr/bin/fastfetch").exists()
-        && !root.join("usr/local/bin/fastfetch").exists()
-        && !root.join("bin/fastfetch").exists()
-    {
-        return Err("fastfetch is not installed on the host".to_string());
-    }
+    let fastfetch = ["usr/bin/fastfetch", "usr/local/bin/fastfetch", "bin/fastfetch"]
+        .into_iter()
+        .find(|path| root.join(path).exists())
+        .ok_or("fastfetch is not installed on the host")?;
 
     let mut cmd = Command::new("chroot");
-    cmd.arg(format!("--userspec={}:{}", meta.uid(), meta.gid()));
-    cmd.arg(&host_root);
-    if root.join("usr/bin/fastfetch").exists() {
-        cmd.arg("/usr/bin/fastfetch");
-    } else if root.join("usr/local/bin/fastfetch").exists() {
-        cmd.arg("/usr/local/bin/fastfetch");
-    } else {
-        cmd.arg("/bin/fastfetch");
-    }
+    cmd.arg(format!("--userspec={}:{}", meta.uid(), meta.gid()))
+        .arg(&host_root)
+        .arg(format!("/{fastfetch}"));
 
     let config = home_in_root.join(".config/fastfetch/config.jsonc");
     if config.exists() {
