@@ -36,19 +36,18 @@ RUN ARCH="$(dpkg --print-architecture)" \
     && rm -rf /tmp/rclone.zip /tmp/rclone \
     && rclone version
 
-# Install the Node.js
+# Install Deno
 RUN ARCH="$(dpkg --print-architecture)" \
     && case "$ARCH" in \
-        amd64) NODE_ARCH="x64" ;; \
-        arm64) NODE_ARCH="arm64" ;; \
+        amd64) DENO_TARGET="x86_64-unknown-linux-gnu" ;; \
+        arm64) DENO_TARGET="aarch64-unknown-linux-gnu" ;; \
         *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
     esac \
-    && NODE_VERSION="$(curl -fsSL https://nodejs.org/dist/index.json | grep -o '"version":"v[^"]*"' | cut -d'"' -f4 | grep -v -- '-' | head -n1)" \
-    && curl -fsSL "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-${NODE_ARCH}.tar.gz" -o /tmp/node.tar.gz \
-    && tar -xzf /tmp/node.tar.gz -C /usr/local --strip-components=1 \
-    && rm /tmp/node.tar.gz \
-    && node --version \
-    && npm --version
+    && curl -fsSL "https://github.com/denoland/deno/releases/latest/download/deno-${DENO_TARGET}.zip" -o /tmp/deno.zip \
+    && unzip -q /tmp/deno.zip -d /tmp/deno \
+    && install -m 0755 /tmp/deno/deno /usr/local/bin/deno \
+    && rm -rf /tmp/deno.zip /tmp/deno \
+    && deno --version
 
 COPY --from=builder /app/target/release/tgbot /usr/local/bin/tgbot
 
